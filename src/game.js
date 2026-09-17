@@ -67,11 +67,16 @@ const CAR_SCALE = 0.76;
 const PLAYER_RADIUS = 2.6;
 const TRAFFIC_RADIUS = 2.25;
 const POLICE_RADIUS = 2.4;
+const BODY_RADIUS = 1.5;
+// Радиус кузова для столкновений со зданиями: меньше игрового радиуса,
+// иначе в старых узких переулках (зазор 3–4м между фасадами, напр.
+// Батарейный провулок) вообще нельзя проехать. На сбивание деревьев,
+// столкновения машин и спавн не влияет.
 
-// Потоковая подгрузка мира чанками вокруг игрока (~5 кварталов)
+// Потоковая подгрузка мира чанками вокруг игрока (~2 чанка; край скрыт туманом)
 const CHUNK_SIZE = 150;
-const LOAD_RADIUS = 3;    // чанков вокруг игрока держим прогруженными
-const UNLOAD_RADIUS = 4;  // гистерезис — выгружаем только за этой границей
+const LOAD_RADIUS = 2;    // чанков вокруг игрока держим прогруженными
+const UNLOAD_RADIUS = 3;  // гистерезис — выгружаем только за этой границей
 
 function withinDistrict(x, z, margin){
     margin = margin || 0;
@@ -212,9 +217,19 @@ function archProfile(t){
         if(r.cls !== 'main' && r.cls !== 'service') continue; // пешеходные мосты — отдельно, декоративно
         const points = [];
         for(let i=0;i<r.p.length;i+=2) points.push([r.p[i], r.p[i+1]]);
+        // Мост чуть длиннее в обе стороны (пологие съезды + гарантированный
+        // габарит над пересекаемой улицей, а не резкий подъём у самой кромки).
+        if(points.length>=2){
+            const a=points[0], b=points[1];
+            const dx=b[0]-a[0], dz=b[1]-a[1], L=Math.hypot(dx,dz)||1;
+            points.unshift([a[0]-dx/L*12, a[1]-dz/L*12]);
+            const c=points[points.length-2], d=points[points.length-1];
+            const ex=d[0]-c[0], ez=d[1]-c[1], EL=Math.hypot(ex,ez)||1;
+            points.push([d[0]+ex/EL*12, d[1]+ez/EL*12]);
+        }
         const path = buildPath(points);
         if(path.total < 0.5) continue;
-        BRIDGES.push({ path, width:r.w, name:r.name||null, roadIdx:ri });
+        BRIDGES.push({ path, width:r.w, name:r.name||null, roadIdx:ri, cls:r.cls });
     }
 })();
 
@@ -295,9 +310,9 @@ scene.add(sun);
 const groundMat      = new THREE.MeshLambertMaterial({ vertexColors:true });
 const roadMatMain    = new THREE.MeshLambertMaterial({ color:0x2c2f32, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 });
 const roadMatService = new THREE.MeshLambertMaterial({ color:0x51544e, polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-3 });
-const roadMatPed     = new THREE.MeshLambertMaterial({ color:0xb9a97e, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 });
+const roadMatPed     = new THREE.MeshLambertMaterial({ color:0x51544e, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 });
 const roadMatBridge  = new THREE.MeshLambertMaterial({ color:0x44403a });
-const sidewalkMat    = new THREE.MeshLambertMaterial({ color:0x8a8d90, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1 });
+const sidewalkMat    = new THREE.MeshLambertMaterial({ color:0x51544e, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1 });
 const pedEdgeMat     = new THREE.MeshLambertMaterial({ vertexColors:true, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1 });
 const markMat        = new THREE.MeshBasicMaterial({ color:0xf4f4f0, polygonOffset:true, polygonOffsetFactor:-8, polygonOffsetUnits:-8 });
 const buildingMat    = new THREE.MeshLambertMaterial({ vertexColors:true, side:THREE.DoubleSide });
@@ -469,7 +484,26 @@ function tooCloseToAnyStreet(x,z,margin,exclude){
         if(st===exclude) continue;
         const bb = st.bbox;
         if(x<bb.minX-margin||x>bb.maxX+margin||z<bb.minZ-margin||z>bb.maxZ+margin) continue;
-        if(distanceToPath(st.path,x,z) < st.width/2+margin) return true;
+        // Та же эффективная ширина, что и у видимого полотна
+        // (main>=6, service>=5), иначе кромки не совпадают с проверкой.
+        const effW = Math.max(st.width, st.cls==='main'?6:(st.cls==='service'?5:2.5));
+        if(distanceToPath(st.path,x,z) < effW/2+margin) return true;
+    }
+    return false;
+}
+// Точка лежит внутри полотна дороги старшего класса (мосты не в счёт —
+// там развязка по высоте). Нужно, чтобы service-ветка начиналась от кромки
+// главной дороги, а не от её оси, и ped не лежал поверх проезжей части.
+function insideHigherRoad(x,z,cls,exclude){
+    for(const st of STREETS){
+        if(st===exclude||st.bridge) continue;
+        if(cls==='service'){ if(st.cls!=='main') continue; }
+        else if(cls==='ped'){ if(st.cls!=='main'&&st.cls!=='service') continue; }
+        else continue;
+        const bb = st.bbox;
+        if(x<bb.minX||x>bb.maxX||z<bb.minZ||z>bb.maxZ) continue;
+        const effW = Math.max(st.width, st.cls==='main'?6:(st.cls==='service'?5:2.5));
+        if(distanceToPath(st.path,x,z) < effW/2-0.15) return true;
     }
     return false;
 }
@@ -772,36 +806,136 @@ function driveRoadColorAt(x,z){
     if(best.cls==='main') return [0.173,0.184,0.196];
     return [0.318,0.329,0.306];
 }
-// Подъезд к арке: начинается строго от кромки дороги (куски, попавшие на
-// полотно, пропускаем), цвет — градиент от дороги у кромки к светлому у дома.
+// Подъезд к арке: тем же цветом, что основная дорога (без градиента),
+// строго от кромки полотна до стены. Идём лучом от проёма наружу, находим
+// первую точку внутри проезжей части — ветка рисуется только до неё.
 function drawGradientDriveway(merger, mx,mz, odx,odz, px,pz,hw, yWall, maxLen){
     const roadCol=driveRoadColorAt(mx,mz);
-    const homeCol=[0.55,0.55,0.56];
-    const n=Math.max(1,Math.round(maxLen/0.6));
+    let dHit=-1;
+    for(let d=0.3;d<=maxLen;d+=0.3){
+        if(tooCloseToAnyStreet(mx+odx*d,mz+odz*d,0.1,null)){ dHit=d; break; }
+    }
+    if(dHit<0) return; // в эту сторону дороги нет — ветку не тянем
+    const endD=Math.max(0.4, dHit-0.15);
+    const n=Math.max(1,Math.round(endD/0.6));
     for(let i=0;i<n;i++){
-        const d0=maxLen*i/n, d1=maxLen*(i+1)/n;
-        const dm=(d0+d1)/2;
-        const cx=mx+odx*dm, cz=mz+odz*dm;
-        if(tooCloseToAnyStreet(cx,cz,0.25,null)) continue;
-        const t=Math.min(1,dm/6);
-        const col=[
-            homeCol[0]+(roadCol[0]-homeCol[0])*t,
-            homeCol[1]+(roadCol[1]-homeCol[1])*t,
-            homeCol[2]+(roadCol[2]-homeCol[2])*t
-        ];
+        const d0=endD*i/n, d1=endD*(i+1)/n;
         const x0=mx+odx*d0, z0=mz+odz*d0;
         const x1=mx+odx*d1, z1=mz+odz*d1;
-        const y0=yWall+(getTerrainY(x0,z0)+0.06-yWall)*(d0/maxLen)*0.9;
-        const y1=yWall+(getTerrainY(x1,z1)+0.06-yWall)*(d1/maxLen)*0.9;
-        merger.add([x0+px*hw,y0,z0+pz*hw, x0-px*hw,y0,z0-pz*hw, x1+px*hw,y1,z1+pz*hw, x1-px*hw,y1,z1-pz*hw],[0,1,2,1,3,2],col);
+        const y0=yWall+(getTerrainY(x0,z0)+0.06-yWall)*(d0/Math.max(endD,0.001))*0.9;
+        const y1=yWall+(getTerrainY(x1,z1)+0.06-yWall)*(d1/Math.max(endD,0.001))*0.9;
+        merger.add([x0+px*hw,y0,z0+pz*hw, x0-px*hw,y0,z0-pz*hw, x1+px*hw,y1,z1+pz*hw, x1-px*hw,y1,z1-pz*hw],[0,1,2,1,3,2],roadCol);
     }
 }
-function buildArchSlotsInto(merger,bi){
+function addRoofCap(merger, poly, y, col){
+    const shape=new THREE.Shape();
+    poly.forEach(([x,z],i)=>{ if(i===0) shape.moveTo(x,-z); else shape.lineTo(x,-z); });
+    shape.closePath();
+    let g;
+    try{ g=new THREE.ShapeGeometry(shape); }catch(e){ return; }
+    g.rotateX(-Math.PI/2);
+    const arr=g.attributes.position.array;
+    for(let i=1;i<arr.length;i+=3) arr[i]+=y;
+    const idx=g.index?g.index.array:(()=>{ const n=arr.length/3; const a=new Uint32Array(n); for(let i=0;i<n;i++) a[i]=i; return a; })();
+    merger.add(arr, idx, col);
+}
+function addRoofCapHole(merger, outer, inner, y, col){
+    const shape=new THREE.Shape();
+    outer.forEach(([x,z],i)=>{ if(i===0) shape.moveTo(x,-z); else shape.lineTo(x,-z); });
+    shape.closePath();
+    const hole=new THREE.Path();
+    inner.forEach(([x,z],i)=>{ if(i===0) hole.moveTo(x,-z); else hole.lineTo(x,-z); });
+    hole.closePath();
+    shape.holes.push(hole);
+    let g;
+    try{ g=new THREE.ShapeGeometry(shape); }catch(e){ return; }
+    g.rotateX(-Math.PI/2);
+    const arr=g.attributes.position.array;
+    for(let i=1;i<arr.length;i+=3) arr[i]+=y;
+    const idx=g.index?g.index.array:(()=>{ const n=arr.length/3; const a=new Uint32Array(n); for(let i=0;i<n;i++) a[i]=i; return a; })();
+    merger.add(arr, idx, col);
+}
+// Круглая арка: светлое кольцо-обрамление (стойки + полукольцо сверху).
+// Сам проём остаётся ОТКРЫТЫМ — внутри пусто для проезда.
+function addArchFrame(merger, mx,mz, odx,odz, hw, yBase, frameCol){
+    const px=-odz, pz=odx;
+    const rectH=Math.max(1.2, ARCH_H-hw);
+    const yT=yBase+rectH;
+    const o=0.12, f=0.3;
+    const bx=mx+odx*o, bz=mz+odz*o;
+    // стойки по бокам
+    for(const s of [-1,1]){
+        const cx0=bx+px*s*hw, cz0=bz+pz*s*hw;
+        const cx1=bx+px*s*(hw+f), cz1=bz+pz*s*(hw+f);
+        merger.add([cx0,yBase,cz0, cx1,yBase,cz1, cx0,yT,cz0, cx1,yT,cz1],[0,1,2,1,3,2],frameCol);
+    }
+    // полукольцо: внешнее hw+f, внутреннее hw
+    const segs=8, verts=[], idx=[];
+    for(let i=0;i<=segs;i++){
+        const a=Math.PI*i/segs;
+        const co=Math.cos(a), si=Math.sin(a);
+        verts.push(bx+px*co*(hw+f), yT+si*(hw+f), bz+pz*co*(hw+f));
+        verts.push(bx+px*co*hw, yT+si*hw, bz+pz*co*hw);
+    }
+    for(let i=0;i<segs;i++){
+        const b2=i*2;
+        idx.push(b2,b2+1,b2+2, b2+1,b2+3,b2+2);
+    }
+    merger.add(verts, idx, frameCol);
+}
+// Глухой торец тупикового проезда: тёмная стена с арочным верхом,
+// чуть утоплена внутрь.
+function addArchDeadWall(merger, mx,mz, odx,odz, hw, yBase, yTop){
+    const darkCol=[0.03,0.03,0.035];
+    const px=-odz, pz=odx;
+    const rectH=Math.max(1.0, (yTop-yBase)-hw);
+    const yT=yBase+rectH;
+    const bx=mx+odx*0.05, bz=mz+odz*0.05;
+    const lx=bx+px*hw, lz=bz+pz*hw;
+    const rx2=bx-px*hw, rz2=bz-pz*hw;
+    merger.add([lx,yBase,lz, rx2,yBase,rz2, lx,yT,lz, rx2,yT,rz2],[0,1,2,1,3,2],darkCol);
+    const segs=6, verts=[bx,yT,bz], idx=[];
+    for(let i=0;i<=segs;i++){
+        const a=Math.PI*i/segs;
+        verts.push(bx+px*Math.cos(a)*hw, yT+Math.sin(a)*hw, bz+pz*Math.cos(a)*hw);
+    }
+    for(let i=0;i<segs;i++) idx.push(0,1+i,2+i);
+    merger.add(verts, idx, darkCol);
+}
+// Дом со сквозными арками без внутреннего двора: стены с НАСТОЯЩИМИ
+// отверстиями (а не сплошной экструд), крыша-кап, внутри тоннелей пусто,
+// порталы — круглые светлые обрамления. Пол тоннеля — цветом дороги.
+function buildSlotBuilding(merger, plaques, bi){
+    const bData=OSM_DATA.buildings[bi];
+    const rec=buildings[bi];
     const a=archData.get(bi);
-    if(!a||!a.slots||!a.slots.length) return;
-    const baseY=a.baseY;
-    const floorCol=[0.45,0.45,0.46];
-    const darkCol=[0.04,0.04,0.045];
+    if(!a||!a.slots||!a.slots.length) return false;
+    const outer=rec.polygon;
+    const baseY=a.baseY, lowY=a.lowY;
+    const h=bData.h;
+    const c=buildingColorFor(bData);
+    const col=[c.r,c.g,c.b];
+    const frameCol=[0.905,0.863,0.761];
+    const yTop=baseY+h, yBot=lowY-0.5, yArch=baseY+ARCH_H;
+    const gaps=[];
+    for(const ss of a.slots){ gaps.push({x:ss.x1,z:ss.z1,w:ss.w}); gaps.push({x:ss.x2,z:ss.z2,w:ss.w}); }
+    for(let i=0;i<outer.length;i++){
+        const p1=outer[i], p2=outer[(i+1)%outer.length];
+        const sp=splitEdgeGaps(p1[0],p1[1],p2[0],p2[1],gaps);
+        for(const w of sp.walls){
+            wallQuadInto(merger,
+                p1[0]+(p2[0]-p1[0])*w[0],p1[1]+(p2[1]-p1[1])*w[0],
+                p1[0]+(p2[0]-p1[0])*w[1],p1[1]+(p2[1]-p1[1])*w[1],
+                yBot,yTop,col);
+        }
+        for(const li of sp.lintels){
+            wallQuadInto(merger,
+                p1[0]+(p2[0]-p1[0])*li[0],p1[1]+(p2[1]-p1[1])*li[0],
+                p1[0]+(p2[0]-p1[0])*li[1],p1[1]+(p2[1]-p1[1])*li[1],
+                yArch,yTop,col);
+        }
+    }
+    addRoofCap(merger, outer, yTop, col);
     for(const ss of a.slots){
         let dx=ss.x2-ss.x1, dz=ss.z2-ss.z1;
         const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
@@ -809,19 +943,27 @@ function buildArchSlotsInto(merger,bi){
         const yF1=Math.min(getTerrainY(ss.x1,ss.z1)+0.10, baseY+0.35);
         const yF2=Math.min(getTerrainY(ss.x2,ss.z2)+0.10, baseY+0.35);
         const yF=Math.min(yF1,yF2);
-        merger.add([ss.x1+px*hw,yF,ss.z1+pz*hw, ss.x1-px*hw,yF,ss.z1-pz*hw, ss.x2+px*hw,yF,ss.z2+pz*hw, ss.x2-px*hw,yF,ss.z2-pz*hw],[0,1,2,1,3,2],floorCol);
-        for(const end of [0,1]){
-            const mx=end===0?ss.x1:ss.x2, mz=end===0?ss.z1:ss.z2;
-            const odx=end===0?-dx:dx, odz=end===0?-dz:dz;
-            drawGradientDriveway(merger, mx,mz, odx,odz, px,pz,hw, yF, 9);
-            const yGr=Math.min(getTerrainY(mx,mz)-0.4, yF-0.4);
-            merger.add([mx+px*hw,yGr,mz+pz*hw, mx-px*hw,yGr,mz-pz*hw, mx+px*hw,yF,mz+pz*hw, mx-px*hw,yF,mz-pz*hw],[0,1,2,1,3,2],darkCol);
-        }
+        const yC=yF+ARCH_H;
+        const roadCol=driveRoadColorAt((ss.x1+ss.x2)/2,(ss.z1+ss.z2)/2);
+        merger.add([ss.x1+px*hw,yF,ss.z1+pz*hw, ss.x1-px*hw,yF,ss.z1-pz*hw, ss.x2+px*hw,yF,ss.z2+pz*hw, ss.x2-px*hw,yF,ss.z2-pz*hw],[0,1,2,1,3,2],roadCol);
+        merger.add([ss.x1+px*hw,yF,ss.z1+pz*hw, ss.x2+px*hw,yF,ss.z2+pz*hw, ss.x1+px*hw,yC,ss.z1+pz*hw, ss.x2+px*hw,yC,ss.z2+pz*hw],[0,1,2,1,3,2],col);
+        merger.add([ss.x1-px*hw,yF,ss.z1-pz*hw, ss.x2-px*hw,yF,ss.z2-pz*hw, ss.x1-px*hw,yC,ss.z1-pz*hw, ss.x2-px*hw,yC,ss.z2-pz*hw],[0,2,1,1,2,3],col);
+        merger.add([ss.x1+px*hw,yC,ss.z1+pz*hw, ss.x1-px*hw,yC,ss.z1-pz*hw, ss.x2+px*hw,yC,ss.z2+pz*hw, ss.x2-px*hw,yC,ss.z2-pz*hw],[0,2,1,1,2,3],col);
+        addArchFrame(merger, ss.x1,ss.z1, -dx,-dz, hw, yF, frameCol);
         if(ss.dead){
-            const y0=baseY, y1=baseY+ARCH_H;
-            merger.add([ss.x2+px*hw+dx*0.1,y0,ss.z2+pz*hw+dz*0.1, ss.x2-px*hw+dx*0.1,y0,ss.z2-pz*hw+dz*0.1, ss.x2+px*hw+dx*0.1,y1,ss.z2+pz*hw+dz*0.1, ss.x2-px*hw+dx*0.1,y1,ss.z2-pz*hw+dz*0.1],[0,1,2,1,3,2],darkCol);
+            addArchDeadWall(merger, ss.x2,ss.z2, dx,dz, hw, yF, yF+ARCH_H);
+        }else{
+            addArchFrame(merger, ss.x2,ss.z2, dx,dz, hw, yF, frameCol);
         }
+        drawGradientDriveway(merger, ss.x1,ss.z1, -dx,-dz, px,pz,hw, yF, 9);
+        if(!ss.dead) drawGradientDriveway(merger, ss.x2,ss.z2, dx,dz, px,pz,hw, yF, 9);
     }
+    addBuildingWindows(merger, bi, bData, outer, baseY);
+    if(bData.addr){
+        const plaque=createAddressPlaque(bData,baseY,outer);
+        if(plaque) plaques.push(plaque);
+    }
+    return true;
 }
 function buildArchBuilding(merger,plaques,bi){
     const bData=OSM_DATA.buildings[bi];
@@ -833,6 +975,7 @@ function buildArchBuilding(merger,plaques,bi){
     const h=bData.h;
     const c=buildingColorFor(bData);
     const col=[c.r,c.g,c.b];
+    const frameCol=[0.905,0.863,0.761];
     const yTop=baseY+h, yBot=lowY-0.5, yArch=baseY+ARCH_H;
     const ogaps=a.tunnels.map(tt=>({x:tt.x1,z:tt.z1,w:tt.w}));
     const n=outer.length;
@@ -887,23 +1030,14 @@ function buildArchBuilding(merger,plaques,bi){
         merger.add([ex1+px*hw,yGr,ez1+pz*hw, ex1-px*hw,yGr,ez1-pz*hw, ex1+px*hw,yFO,ez1+pz*hw, ex1-px*hw,yFO,ez1-pz*hw],[0,1,2,1,3,2],col);
         merger.add([ex2+px*hw,baseY-0.2,ez2+pz*hw, ex2-px*hw,baseY-0.2,ez2-pz*hw, ex2+px*hw,yFI,ez2+pz*hw, ex2-px*hw,yFI,ez2-pz*hw],[0,1,2,1,3,2],col);
         const apLen=9;
+        addArchFrame(merger, tt.x1,tt.z1, -dx,-dz, hw, yFO, frameCol);
         drawGradientDriveway(merger, tt.x1,tt.z1, -dx,-dz, px,pz,hw, yFO, apLen);
     }
     const yY=baseY+0.05;
-    let ccx=0, ccz=0;
-    for(const p of inner){ ccx+=p[0]; ccz+=p[1]; }
-    ccx/=inner.length; ccz/=inner.length;
-    for(let i=0;i<inner.length;i++){
-        const p1=inner[i], p2=inner[(i+1)%inner.length];
-        merger.add([ccx,yY,ccz, p1[0],yY,p1[1], p2[0],yY,p2[1]],[0,1,2],floorCol);
-    }
-    if(inner.length===outer.length){
-        for(let i=0;i<outer.length;i++){
-            const o1=outer[i], o2=outer[(i+1)%outer.length];
-            const q1=inner[i], q2=inner[(i+1)%inner.length];
-            merger.add([o1[0],yTop,o1[1], o2[0],yTop,o2[1], q1[0],yTop,q1[1], q2[0],yTop,q2[1]],[0,1,2,1,3,2],col);
-        }
-    }
+    addRoofCap(merger, inner, yY, floorCol);
+    // Крыша: единый кап с отверстием под внутренний двор (Shape с дыркой —
+    // без швов и зубцов фан-триангуляции).
+    addRoofCapHole(merger, outer, inner, yTop, col);
     addBuildingWindows(merger, bi, bData, outer, baseY);
     if(bData.addr){
         const plaque=createAddressPlaque(bData,baseY,outer);
@@ -932,11 +1066,87 @@ function buildArchBuilding(merger,plaques,bi){
     }
 })();
 
+/* ---- перекрёстки проезжих улиц: вычисляем из геометрии (для 4 светофоров
+   по углам + зебр между ними). Почти перпендикулярные: |dot|<0.4 ---- */
+const INTERSECTIONS = [];
+const interByChunk = new Map();
+(function computeIntersections(){
+    const sts = STREETS.filter(s=>(s.cls==='main'||s.cls==='service')&&!s.bridge&&s.path.total>=25);
+    const raw=[];
+    for(let i=0;i<sts.length;i++){
+        const A=sts[i];
+        for(let j=i+1;j<sts.length;j++){
+            const B=sts[j];
+            if(B.bbox.maxX<A.bbox.minX-2||B.bbox.minX>A.bbox.maxX+2) continue;
+            if(B.bbox.maxZ<A.bbox.minZ-2||B.bbox.minZ>A.bbox.maxZ+2) continue;
+            for(const sa of A.path.segs){
+                if(sa.x1< B.bbox.minX-2&&sa.x2< B.bbox.minX-2) continue;
+                if(sa.x1> B.bbox.maxX+2&&sa.x2> B.bbox.maxX+2) continue;
+                if(sa.z1< B.bbox.minZ-2&&sa.z2< B.bbox.minZ-2) continue;
+                if(sa.z1> B.bbox.maxZ+2&&sa.z2> B.bbox.maxZ+2) continue;
+                for(const sb of B.path.segs){
+                    const hit=segSegInt(sa.x1,sa.z1,sa.x2,sa.z2,sb.x1,sb.z1,sb.x2,sb.z2);
+                    if(!hit) continue;
+                    const dax=(sa.x2-sa.x1)/sa.len, daz=(sa.z2-sa.z1)/sa.len;
+                    const dbx=(sb.x2-sb.x1)/sb.len, dbz=(sb.z2-sb.z1)/sb.len;
+                    const dot=Math.abs(dax*dbx+daz*dbz);
+                    if(dot>0.4) continue; // почти перпендикулярно
+                    const wA=Math.max(A.width,A.cls==='main'?6:5), wB=Math.max(B.width,B.cls==='main'?6:5);
+                    raw.push({x:hit.x,z:hit.z,dx1:dax,dz1:daz,dx2:dbx,dz2:dbz,w1:wA,w2:wB});
+                }
+            }
+        }
+    }
+    // Кластеризация: точки ближе 12м — один перекрёсток
+    for(const r of raw){
+        let found=null;
+        for(const c of INTERSECTIONS){
+            if(Math.hypot(c.x-r.x,c.z-r.z)<12){ found=c; break; }
+        }
+        if(found){
+            found.x=(found.x+r.x)/2; found.z=(found.z+r.z)/2; found.n++;
+        }else{
+            if(INTERSECTIONS.length>=500) continue;
+            INTERSECTIONS.push({x:r.x,z:r.z,dx1:r.dx1,dz1:r.dz1,dx2:r.dx2,dz2:r.dz2,w1:r.w1,w2:r.w2,n:1});
+        }
+    }
+    for(let i=0;i<INTERSECTIONS.length;i++){
+        const [gx,gz]=chunkOf(INTERSECTIONS[i].x,INTERSECTIONS[i].z);
+        bucketPush(interByChunk, chunkKeyOf(gx,gz), i);
+    }
+})();
+
 /* ---- деревья: позиции считаем один раз заранее вдоль дворовых/
    пешеходных улиц, с проверкой, что не попадают на проезжую часть ---- */
 const TREE_POINTS = [];
+// Прореживание: сетка занятых позиций, чтобы рядом стоящие деревья
+// (с соседних улиц, у арок) не ставились кучно. Ячейка 9м.
+const TREE_CELL = 9;
+const TREE_GRID = new Map();
+function treeCellKey(cx,cz){ return cx+':'+cz; }
+function nearTreePoint(x,z,r){
+    const c0x=Math.floor((x-r)/TREE_CELL), c1x=Math.floor((x+r)/TREE_CELL);
+    const c0z=Math.floor((z-r)/TREE_CELL), c1z=Math.floor((z+r)/TREE_CELL);
+    for(let gx=c0x;gx<=c1x;gx++) for(let gz=c0z;gz<=c1z;gz++){
+        const arr=TREE_GRID.get(treeCellKey(gx,gz));
+        if(!arr) continue;
+        for(const i of arr){
+            const tp=TREE_POINTS[i];
+            if(Math.hypot(tp.x-x,tp.z-z)<r) return true;
+        }
+    }
+    return false;
+}
+function registerTreePoint(x,z){
+    const i=TREE_POINTS.length;
+    TREE_POINTS.push({x,z});
+    const k=treeCellKey(Math.floor(x/TREE_CELL),Math.floor(z/TREE_CELL));
+    let arr=TREE_GRID.get(k);
+    if(!arr){ arr=[]; TREE_GRID.set(k,arr); }
+    arr.push(i);
+}
 (function computeTreePoints(){
-    const MAX_TREES = 3400;
+    const MAX_TREES = 1700;
     for(const street of STREETS){
         if(TREE_POINTS.length>=MAX_TREES) break;
         const isMain = (street.cls==='main');
@@ -944,7 +1154,7 @@ const TREE_POINTS = [];
         const halfW = Math.max(street.width, street.cls==='main'?6:(street.cls==='service'?5:2.5))/2;
         // Магистрали — реже, но тоже с деревьями вдоль тротуаров;
         // дворы/переулки — плотнее, как было
-        const stepBase = isMain?34:26;
+        const stepBase = isMain?48:37;
         const sideOff = halfW + (isMain?4.2:3.4);
         for(let s=10; s<path.total-8 && TREE_POINTS.length<MAX_TREES; s+=stepBase+Math.random()*16){
             const p = samplePath(path,s,false);
@@ -958,7 +1168,10 @@ const TREE_POINTS = [];
             // впритык к тротуару, и дерево оказывалось внутри его контура.
             if(circleHitsBuilding({x:tx,z:tz}, 1.6)) continue;
             if(archFloorAt(tx,tz)!==null) continue;
-            TREE_POINTS.push({x:tx,z:tz});
+            // Не ставим кучой: минимум 9м до уже принятого дерева
+            // (соседние улицы, повторные проходы рядом).
+            if(nearTreePoint(tx,tz,9)) continue;
+            registerTreePoint(tx,tz);
         }
     }
     for(let i=0;i<TREE_POINTS.length;i++){
@@ -1007,11 +1220,7 @@ const SIGN_POINTS = [];
    чем достраивать полигон по обрывкам линии coastline.
 ========================================================= */
 
-const WATER_LEVEL = (function(){
-    let m = Infinity;
-    for(let i=0;i<ELEV_DATA.values.length;i++) if(ELEV_DATA.values[i]<m) m=ELEV_DATA.values[i];
-    return m + 0.35;
-})();
+const WATER_LEVEL = 0.35; // Terrarium без батиметрии: море=0 занижено до -3, уровень моря фиксирован
 const BEACH_BAND = 3.2; // метров выше уровня воды — песчаная полоса на стыке
 
 function createGround(){
@@ -1474,6 +1683,12 @@ function loadChunkBuildings(cx,cz){
             buildArchBuilding(merger,plaques,bi);
             continue;
         }
+        // Сквозные арки без двора: отдельный строитель с настоящими
+        // отверстиями и крышей-капом (экструд здесь не нужен).
+        if(_ad&&_ad.slots&&_ad.slots.length){
+            buildSlotBuilding(merger,plaques,bi);
+            continue;
+        }
         const bData = OSM_DATA.buildings[bi];
         const rec = buildings[bi];
         const pts = rec.polygon;
@@ -1525,7 +1740,6 @@ function loadChunkBuildings(cx,cz){
         }
 
         const _ad2=archData.get(bi);
-        if(_ad2&&!_ad2.inner) buildArchSlotsInto(merger,bi);
 
         // Тяги/карниз — только обычным домам; окна — всем (с обходом арок).
         if(!_ad2) addFacadeDetails(merger, bData, pts, baseY);
@@ -1571,6 +1785,9 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
     const effW = Math.max(street.width, street.cls==='main'?6:(street.cls==='service'?5:2.5));
     const halfW = effW/2;
     const liftY = lift||0;
+    // Ветки низшего класса не должны лежать поверх дорог высшего класса:
+    // иначе подъезд к арке визуально начинается с оси главной дороги.
+    const doClip = !street.bridge && (street.cls==='service'||street.cls==='ped');
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
 
@@ -1587,29 +1804,29 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
 
         if(prev){
             const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
-            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1){
+            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(doClip && insideHigherRoad(midX,midZ,street.cls,street))){
                 const verts=[prev.l.x,prev.l.y,prev.l.z, prev.r.x,prev.r.y,prev.r.z, cur.l.x,cur.l.y,cur.l.z, cur.r.x,cur.r.y,cur.r.z];
                 merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
             }
         }
 
-        if(i===0 && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1){
+        if(i===0 && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1 && !(doClip && insideHigherRoad(p.x,p.z,street.cls,street))){
             addEndCap(merger, p, {x:rx,z:rz}, {x:-p.tx,z:-p.tz}, halfW, (ly+ry)/2);
         }
-        if(i===stepsCount && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1){
+        if(i===stepsCount && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1 && !(doClip && insideHigherRoad(p.x,p.z,street.cls,street))){
             addEndCap(merger, p, {x:rx,z:rz}, {x:p.tx,z:p.tz}, halfW, (ly+ry)/2);
         }
         prev = cur;
     }
 }
 
-function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1){
+function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW){
     if(street.cls!=='main' && street.cls!=='service') return;
     if(street.bridge) return;
     const path = street.path;
     if(path.total<0.3) return;
     const effW = Math.max(street.width, street.cls==='main'?6:5);
-    const swW = street.cls==='main'?2.2:1.6;
+    const swW = (forceW!==undefined)?forceW:(street.cls==='main'?2.2:1.6);
     const gap = 0.25;
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
@@ -1638,16 +1855,16 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1){
     }
 }
 
-// Белые пешеходные дороги: мягкий боковой градиент вместо резкой кромки.
-// Полосы по 0.9м с каждой стороны: от цвета дорожки к серому тротуара.
+// Светло-серые пешеходные дороги: мягкий боковой градиент вместо резкой
+// кромки. Полосы по 0.9м: от светло-серого центра к цвету основного асфальта.
 function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
     const path = street.path;
     if(path.total<0.3) return;
     const effW = Math.max(street.width, 2.5);
     const halfW = effW/2;
     const fadeW = 0.9, strips = 3;
-    const pedCol = [0.725,0.663,0.494];
-    const outCol = [0.541,0.553,0.565];
+    const pedCol = [0.318,0.329,0.306];
+    const outCol = [0.173,0.184,0.196];
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
     let prev = null;
@@ -1738,13 +1955,31 @@ function loadChunkRoads(cx,cz){
         const bb = street.bbox;
         if(bb.maxX < x0-margin || bb.minX > x1+margin) continue;
         if(bb.maxZ < z0-margin || bb.minZ > z1+margin) continue;
+        if(street.bridge && street.cls==='ped'){
+            // Дубль автомобильного моста (как на Греческой): отдельный узкий
+            // пешеходный пролёт рядом с мостом не рисуем — у моста уже есть
+            // свои светлосерые тротуары 1.2м + перила.
+            let dup=false;
+            for(let k=0;k<5 && !dup;k++){
+                const sp=samplePath(street.path, street.path.total*(k+0.5)/5, false);
+                for(const br of BRIDGES){
+                    if(distanceToPath(br.path, sp.x, sp.z)<9){ dup=true; break; }
+                }
+            }
+            if(dup) continue;
+        }
         any = true;
 
-        let targetMerger, elevateFn = null;
+        let targetMerger, elevateFn = null, effStreet = street;
         if(street.bridge && (street.cls==='main'||street.cls==='service')){
             targetMerger = mergerBridge;
-            const brRef = { path: street.path };
-            elevateFn = (x,z)=>bridgeDeckYAt(brRef,x,z);
+            // Полотно — по удлинённому пути моста (съезды вынесены за зону
+            // пересечения), ехать и рисовать надо по нему же, а не по короткому street.path.
+            const bi = BRIDGES.findIndex(b=>b.roadIdx===STREETS.indexOf(street));
+            const br = bi>=0?BRIDGES[bi]:null;
+            const bpath = br?br.path:street.path;
+            effStreet = {width:street.width, cls:street.cls, path:bpath, bridge:true};
+            elevateFn = (x,z)=>bridgeDeckYAt({path:bpath},x,z);
         }else if(street.bridge && street.cls==='ped'){
             targetMerger = mergerPedBridge;
             const brRef = { path: street.path };
@@ -1761,8 +1996,10 @@ function loadChunkRoads(cx,cz){
             targetMerger = mergerMain;
         }
 
-        addRoadRibbonClipped(targetMerger, street, elevateFn, x0,x1,z0,z1, street.cls==='service'?0.08:(street.cls==='ped'?0.16:0));
+        addRoadRibbonClipped(targetMerger, effStreet, elevateFn, x0,x1,z0,z1, street.cls==='service'?0.08:(street.cls==='ped'?0.16:0));
         if((street.cls==='main'||street.cls==='service') && !street.bridge) addSidewalkRibbonsClipped(mergerSidewalk, street, elevateFn, x0,x1,z0,z1);
+        // Тротуары моста: то же полотно, светло-серые полосы 1.2м по бокам.
+        if(street.bridge && (street.cls==='main'||street.cls==='service')) addSidewalkRibbonsClipped(mergerSidewalk, effStreet, elevateFn, x0,x1,z0,z1, 1.2);
         if(street.cls==='ped' && !street.bridge) addPedEdgeFadeClipped(mergerPedEdge, street, elevateFn, x0,x1,z0,z1);
         if(street.cls==='main' && !street.bridge) addMarkingsClipped(mergerMark, street, x0,x1,z0,z1);
     }
@@ -1786,26 +2023,10 @@ function loadChunkBridgeExtras(cx,cz){
     let any=false;
 
     for(const br of BRIDGES){
-        const ownStreet=(br.roadIdx!==undefined)?STREETS[br.roadIdx]:null;
-        const n = Math.max(1, Math.floor(br.path.total/14));
-        for(let i=1;i<n;i++){
-            const s = br.path.total*i/n;
-            const p = samplePath(br.path, s, false);
-            if(p.x<x0||p.x>=x1||p.z<z0||p.z>=z1) continue;
-            // Опора не должна стоять на проезжей части НИКАКОЙ дороги
-            // (свою улицу-мост исключаем — она идёт поверху, а не по земле).
-            if(tooCloseToAnyStreet(p.x,p.z,1.6,ownStreet)) continue;
-            const y0 = bridgeDeckYAt(br, p.x, p.z);
-            const yGround = getTerrainY(p.x,p.z);
-            const h = Math.max(0.6, y0-yGround);
-            const pier = new THREE.Mesh(
-                new THREE.BoxGeometry(0.7, h, 0.7),
-                new THREE.MeshLambertMaterial({ color:0x5a564c })
-            );
-            pier.position.set(p.x, yGround+h/2, p.z);
-            group.add(pier); any=true;
-        }
-
+        // Опоры под мостами не рисуем вообще: место нужно проезду, а пролёт
+        // и так выше (BRIDGE_RISE) и длиннее за счёт вынесенных съездов.
+        // Только перила — по кромке расширенного полотна (дорога + тротуары 1.2м).
+        const deckHalf = Math.max(br.width,6)/2 + 1.2;
         const steps = Math.max(2, Math.round(br.path.total/4));
         for(const side of [-1,1]){
             let prev=null;
@@ -1813,8 +2034,8 @@ function loadChunkBridgeExtras(cx,cz){
                 const s = br.path.total*i/steps;
                 const p = samplePath(br.path, s, false);
                 const rx=-p.tz, rz=p.tx;
-                const x = p.x+rx*side*(br.width/2);
-                const z = p.z+rz*side*(br.width/2);
+                const x = p.x+rx*side*deckHalf;
+                const z = p.z+rz*side*deckHalf;
                 const yBase = bridgeDeckYAt(br, x, z);
                 const cur={x,z,yBase};
                 if(prev){
@@ -1916,7 +2137,8 @@ function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
     // Зебра как в реале: полосы ВЫТЯНУТЫ ВДОЛЬ движения (длина ~2.8м),
     // а повторяются ПОПЕРЁК дороги. Раньше было наоборот на 90°.
     const rx=-tz, rz=tx;
-    const stripeCount=5;
+    // Ширина перехода подстраивается под ширину дороги.
+    const stripeCount=Math.max(3,Math.min(9,Math.round((roadWidth||7)/1.05)));
     const halfL=1.4, halfW=0.3;
     for(let i=0;i<stripeCount;i++){
         const off=(i-(stripeCount-1)/2)*1.05;
@@ -1931,10 +2153,38 @@ function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
 }
 
 function loadChunkCrossings(cx,cz){
-    const idxList = crossingsByChunk.get(chunkKeyOf(cx,cz));
-    if(!idxList || !idxList.length) return null;
-
     const merger = createMeshMerger(markMat, false);
+    let any=false;
+    // Зебры между светофорами: по одному переходу через каждую дорогу
+    // на каждом почти перпендикулярном перекрёстке (рёбра между углами).
+    const interIdx = interByChunk.get(chunkKeyOf(cx,cz));
+    if(interIdx){
+        for(const ii of interIdx){
+            const it = INTERSECTIONS[ii];
+            const px1=-it.dz1, pz1=it.dx1, px2=-it.dz2, pz2=it.dx2;
+            const o1=it.w1/2+2.0, o2=it.w2/2+2.0;
+            const c=[
+                [it.x+px1*o1+px2*o2, it.z+pz1*o1+pz2*o2],
+                [it.x+px1*o1-px2*o2, it.z+pz1*o1-pz2*o2],
+                [it.x-px1*o1+px2*o2, it.z-pz1*o1+pz2*o2],
+                [it.x-px1*o1-px2*o2, it.z-pz1*o1-pz2*o2]
+            ];
+            // 4 ребра; зебра на ребре соединяет пару светофоров: полосы
+            // вытянуты ВДОЛЬ движения пересекаемой дороги, т.е. поперёк
+            // самого ребра (ребро 0-1 идёт вдоль px2 и пересекает дорогу 2).
+            const edges=[[0,1,it.w2,it.dx2,it.dz2],[2,3,it.w2,it.dx2,it.dz2],[0,2,it.w1,it.dx1,it.dz1],[1,3,it.w1,it.dx1,it.dz1]];
+            for(const [a,b,w,tx,tz] of edges){
+                const mx=(c[a][0]+c[b][0])/2, mz=(c[a][1]+c[b][1])/2;
+                if(mx<DIST_MIN_X+cx*CHUNK_SIZE||mx>=DIST_MIN_X+(cx+1)*CHUNK_SIZE) continue;
+                if(mz<DIST_MIN_Z+cz*CHUNK_SIZE||mz>=DIST_MIN_Z+(cz+1)*CHUNK_SIZE) continue;
+                if(circleHitsBuilding({x:mx,z:mz},1.5)) continue;
+                drawCrosswalk(merger, mx, mz, tx, tz, w);
+                any=true;
+            }
+        }
+    }
+    const idxList = crossingsByChunk.get(chunkKeyOf(cx,cz));
+    if(idxList){
     for(const ci of idxList){
         const c = OSM_DATA.crossings[ci];
         let tx,tz,width;
@@ -1952,6 +2202,12 @@ function loadChunkCrossings(cx,cz){
             tx=p.tx; tz=p.tz; width=best.width;
         }
         drawCrosswalk(merger, c.x, c.z, tx, tz, width);
+        any=true;
+    }
+    }
+    if(!any){
+        const _m = merger.build();
+        if(!_m) return null;
     }
     const mesh = merger.build();
     if(!mesh) return null;
@@ -2028,11 +2284,54 @@ function nearestMainStreetWidth(x,z){
 function loadChunkTreesAndLights(cx,cz,chunkKey){
     const group = new THREE.Group();
     let any=false;
+    const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
+    const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
 
+    // Светофоры — 4 штуки по углам каждого почти перпендикулярного
+    // перекрёстка, на тротуарах (вне полотна ЛЮБОЙ дороги, с отступом —
+    // чтобы случайно не сбить). Угол: отступ от каждой кромки 2.0м.
+    const interIdx = interByChunk.get(chunkKey);
+    if(interIdx){
+        for(const ii of interIdx){
+            const it = INTERSECTIONS[ii];
+            // перпендикуляры к направлениям дорог
+            const px1=-it.dz1, pz1=it.dx1, px2=-it.dz2, pz2=it.dx2;
+            const o1=it.w1/2+2.0, o2=it.w2/2+2.0;
+            const corners=[
+                [it.x+px1*o1+px2*o2, it.z+pz1*o1+pz2*o2],
+                [it.x+px1*o1-px2*o2, it.z+pz1*o1-pz2*o2],
+                [it.x-px1*o1+px2*o2, it.z-pz1*o1+pz2*o2],
+                [it.x-px1*o1-px2*o2, it.z-pz1*o1-pz2*o2]
+            ];
+            for(const [ccx,ccz] of corners){
+                if(ccx<x0||ccx>=x1||ccz<z0||ccz>=z1){
+                    // угол может лежать в соседнем чанке — каждый чанк ставит
+                    // только свои углы, иначе задвоение
+                    continue;
+                }
+                if(!withinDistrict(ccx,ccz,4)) continue;
+                if(circleHitsBuilding({x:ccx,z:ccz},0.9)) continue;
+                if(archFloorAt(ccx,ccz)!==null) continue;
+                if(tooCloseToAnyStreet(ccx,ccz,0.7,null)) continue;
+                const facing=Math.atan2(it.x-ccx,it.z-ccz);
+                const lm=createTrafficLightMesh(ccx,ccz,facing);
+                group.add(lm); any=true;
+                destructibles.push({ mesh:lm, radius:0.5, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+            }
+        }
+    }
+
+    // OSM-сигналы, не покрытые вычисленными перекрёстками (одиночные
+    // пешеходные светофоры): старый поиск свободного угла.
     const signalIdx = signalsByChunk.get(chunkKey);
     if(signalIdx){
         for(const si of signalIdx){
             const [x,z] = OSM_DATA.signals[si];
+            let covered=false;
+            for(const it of INTERSECTIONS){
+                if(Math.hypot(it.x-x,it.z-z)<20){ covered=true; break; }
+            }
+            if(covered) continue;
             // Светофор обязан стоять ВНЕ проезжей части ЛЮБОЙ дороги:
             // точка сигнала — центр перекрёстка, поэтому ищем свободные
             // углы вокруг него (8 направлений × радиусы), а не фиксированную
@@ -2073,6 +2372,81 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             destructibles.push({ mesh, radius:1.0, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
         }
     }
+
+    // Деревья у подъездов к аркам: по краям ответвления, 2–3м в стороны,
+    // и 1–2 дерева между фасадом и дорогой (ближе к дороге).
+    (function drivewayAndHouseTrees(){
+        const bIdx = buildingsByChunk.get(chunkKey);
+        if(!bIdx) return;
+        const placedHere=[];
+        function putTree(tx,tz){
+            if(!withinDistrict(tx,tz,4)) return;
+            if(tooCloseToAnyStreet(tx,tz,1.2,null)) return;
+            if(circleHitsBuilding({x:tx,z:tz},1.0)) return;
+            if(archFloorAt(tx,tz)!==null) return;
+            // У арок не кучкуем: ни к уличным деревьям, ни друг к другу
+            if(nearTreePoint(tx,tz,7)) return;
+            for(const q of placedHere){ if(Math.hypot(q[0]-tx,q[1]-tz)<6) return; }
+            placedHere.push([tx,tz]);
+            const mesh=createTreeMesh(tx,tz);
+            group.add(mesh); any=true;
+            destructibles.push({ mesh, radius:1.0, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+        }
+        for(const bi of bIdx){
+            const a=archData.get(bi);
+            if(a){
+                const mouths=[];
+                if(a.slots) for(const ss of a.slots){
+                    let dx=ss.x2-ss.x1, dz=ss.z2-ss.z1;
+                    const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+                    mouths.push({x:ss.x1,z:ss.z1,ox:-dx,oz:-dz,hw:ss.w/2+0.12});
+                    mouths.push({x:ss.x2,z:ss.z2,ox:dx,oz:dz,hw:ss.w/2+0.12});
+                }
+                if(a.tunnels) for(const tt of a.tunnels){
+                    let dx=tt.x2-tt.x1, dz=tt.z2-tt.z1;
+                    const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+                    mouths.push({x:tt.x1,z:tt.z1,ox:-dx,oz:-dz,hw:tt.w/2+0.15});
+                }
+                for(const m of mouths){
+                    const px=-m.oz, pz=m.ox;
+                    for(const dd of [5.0]){
+                        for(const side of [-1,1]){
+                            putTree(m.x+m.ox*dd+px*side*(m.hw+2.2), m.z+m.oz*dd+pz*side*(m.hw+2.2));
+                        }
+                    }
+                }
+            }
+            // 1–2 дерева между фасадом и дорогой, ближе к дороге
+            const rec=buildings[bi];
+            if(!rec||!rec.polygon||rec.polygon.length<3) continue;
+            let li=0, ll=-1;
+            for(let i=0;i<rec.polygon.length;i++){
+                const p1=rec.polygon[i], p2=rec.polygon[(i+1)%rec.polygon.length];
+                const L=Math.hypot(p2[0]-p1[0],p2[1]-p1[1]);
+                if(L>ll){ ll=L; li=i; }
+            }
+            if(ll<8) continue;
+            const p1=rec.polygon[li], p2=rec.polygon[(li+1)%rec.polygon.length];
+            const which=ll>25?[0.3,0.7]:[0.5];
+            for(const tt of which){
+                const mx=p1[0]+(p2[0]-p1[0])*tt, mz=p1[1]+(p2[1]-p1[1])*tt;
+                let best=null, bd=Infinity, bw=6;
+                for(const st of STREETS){
+                    if(st.cls!=='main'&&st.cls!=='service') continue;
+                    const bb=st.bbox;
+                    if(mx<bb.minX-30||mx>bb.maxX+30||mz<bb.minZ-30||mz>bb.maxZ+30) continue;
+                    const d=distanceToPath(st.path,mx,mz);
+                    if(d<bd){ bd=d; best=st; }
+                }
+                if(!best||bd<4||bd>18) continue;
+                const s=closestS(best.path,mx,mz);
+                const sp=samplePath(best.path,s,false);
+                const vx=mx-sp.x, vz=mz-sp.z, vl=Math.hypot(vx,vz)||1;
+                const w=Math.max(best.width,best.cls==='main'?6:5);
+                putTree(sp.x+vx/vl*(w/2+1.3), sp.z+vz/vl*(w/2+1.3));
+            }
+        }
+    })();
 
     return any ? group : null;
 }
@@ -2395,7 +2769,7 @@ function updateTrafficCar(car,dt){
     const mag = laneOffsetMagnitude(street)*dir;
     const targetX=p.x+rx*mag, targetZ=p.z+rz*mag;
 
-    moveWithBuildingCollision(car, targetX-car.position.x, targetZ-car.position.z, TRAFFIC_RADIUS);
+    moveWithBuildingCollision(car, targetX-car.position.x, targetZ-car.position.z, BODY_RADIUS);
     car.rotation.y = Math.atan2(p.tx*dir, p.tz*dir);
 
     updateTrafficTerrain(car,dt);
@@ -2488,9 +2862,9 @@ function updateOnePolice(p, dt){
         p.speed = THREE.MathUtils.lerp(p.speed,34,2*dt);
         const move=p.speed*dt;
         const dxMove=Math.sin(car.rotation.y)*move, dzMove=Math.cos(car.rotation.y)*move;
-        if(!moveWithBuildingCollision(car,dxMove,dzMove,POLICE_RADIUS)){
-            const side1=moveWithBuildingCollision(car,-dzMove*.8,dxMove*.8,POLICE_RADIUS);
-            if(!side1) moveWithBuildingCollision(car,dzMove*.8,-dxMove*.8,POLICE_RADIUS);
+        if(!moveWithBuildingCollision(car,dxMove,dzMove,BODY_RADIUS)){
+            const side1=moveWithBuildingCollision(car,-dzMove*.8,dxMove*.8,BODY_RADIUS);
+            if(!side1) moveWithBuildingCollision(car,dzMove*.8,-dxMove*.8,BODY_RADIUS);
         }
     }else{
         p.speed=Math.max(0,p.speed-20*dt);
@@ -2711,7 +3085,7 @@ function updatePlayer(dt){
     const move=playerSpeed*dt;
     const dx=Math.sin(playerCar.rotation.y)*move, dz=Math.cos(playerCar.rotation.y)*move;
 
-    const moved = moveWithBuildingCollision(playerCar,dx,dz,PLAYER_RADIUS);
+    const moved = moveWithBuildingCollision(playerCar,dx,dz,BODY_RADIUS);
     if(!moved){
         playerSpeed*=0.15;
         if(buildingCollisionCooldown<=0){ score=Math.max(0,score-200); buildingCollisionCooldown=1.0; }
