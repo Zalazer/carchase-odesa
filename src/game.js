@@ -3,22 +3,27 @@
 
 /*@XINLINE:osm_data*/
 
+/*@XINLINE:elev_data*/
+
 /* =========================================================
-   CONFIG — полная реальная выгрузка OSM (map.osm), площадь
-   ~4.15 x 2.29 км. Координаты — метры от локального начала
-   отсчёта (см. build_osm_data2.py), не GPS.
+   CONFIG
 ========================================================= */
 
 const DIST_MIN_X = OSM_DATA.bounds.minX, DIST_MAX_X = OSM_DATA.bounds.maxX;
 const DIST_MIN_Z = OSM_DATA.bounds.minZ, DIST_MAX_Z = OSM_DATA.bounds.maxZ;
 
-const TRAFFIC_COUNT = 26;
+const TRAFFIC_COUNT = 90;
 const CHECKPOINT_COUNT = 12;
 
 const CAR_SCALE = 0.76;
 const PLAYER_RADIUS = 2.6;
 const TRAFFIC_RADIUS = 2.25;
 const POLICE_RADIUS = 2.4;
+
+// Потоковая подгрузка мира чанками вокруг игрока (~5 кварталов)
+const CHUNK_SIZE = 150;
+const LOAD_RADIUS = 3;    // чанков вокруг игрока держим прогруженными
+const UNLOAD_RADIUS = 4;  // гистерезис — выгружаем только за этой границей
 
 function withinDistrict(x, z, margin){
     margin = margin || 0;
@@ -27,13 +32,10 @@ function withinDistrict(x, z, margin){
 }
 
 /* =========================================================
-   ПУТИ (ломаные) — общие утилиты для улиц/уклонов/мостов
+   ПУТИ (ломаные) — общие утилиты
 ========================================================= */
 
 function buildPath(points){
-    // защитная дедупликация почти совпадающих точек — реальные OSM-way
-    // иногда содержат дублирующиеся узлы, из-за которых касательная
-    // направления обнулялась и машины «разворачивало» поперёк дороги
     const dd = [];
     for(const p of points){
         if(!dd.length || Math.hypot(p[0]-dd[dd.length-1][0], p[1]-dd[dd.length-1][1]) > 0.05){
@@ -96,92 +98,81 @@ function closestS(path, x, z){
     return bestS;
 }
 
-function smoothstep01(a,b,x){
-    const t = Math.max(0, Math.min(1, (x-a)/(b-a)));
-    return t*t*(3-2*t);
+/* =========================================================
+   РЕЛЬЕФ — реальные данные COP30 (30 м, OpenTopography),
+   пересэмплированные в локальную метровую сетку игры
+========================================================= */
+
+function sampleElevation(x, z){
+    const g = ELEV_DATA;
+    const fx = (x-g.minX)/(g.maxX-g.minX)*g.segX;
+    const fz = (z-g.minZ)/(g.maxZ-g.minZ)*g.segZ;
+    const cx = Math.max(0, Math.min(g.segX-0.0001, fx));
+    const cz = Math.max(0, Math.min(g.segZ-0.0001, fz));
+    const x0 = Math.floor(cx), z0 = Math.floor(cz);
+    const x1 = Math.min(x0+1, g.segX), z1 = Math.min(z0+1, g.segZ);
+    const tx = cx-x0, tz = cz-z0;
+    const w = g.segX+1;
+    const v00 = g.values[z0*w+x0], v10 = g.values[z0*w+x1];
+    const v01 = g.values[z1*w+x0], v11 = g.values[z1*w+x1];
+    // ВАЖНО: считаем высоту ПО ТОЙ ЖЕ диагонали треугольников, что и
+    // сам меш земли (indices a,c,b, b,c,d в createGround) — раньше
+    // здесь была гладкая билинейная интерполяция, которая с реальной
+    // (плоской по треугольникам) поверхностью земли расходится внутри
+    // каждой клетки сетки на десятки сантиметров, и дорога/здания то
+    // "тонули" в земле, то зависали над ней сбоку.
+    if(tx+tz <= 1){
+        return v00 + (v10-v00)*tx + (v01-v00)*tz;
+    }else{
+        const gx = 1-tx, gz = 1-tz;
+        return v11 + (v01-v11)*gx + (v10-v11)*gz;
+    }
+}
+
+function getTerrainY(x, z){
+    return sampleElevation(x, z);
+}
+
+// Увеличенный запас над землёй: на реальном (не идеально плоском)
+// рельефе линейная триангуляция земли между её точками могла местами
+// разойтись с точной билинейной высотой дороги больше, чем на 0.12 м,
+// из-за чего дорога то пряталась под землёй, то наоборот — зависала.
+const ROAD_HEIGHT_OFFSET = 0.3;
+function getRoadY(x, z){
+    return getTerrainY(x, z) + ROAD_HEIGHT_OFFSET;
 }
 
 /* =========================================================
-   РЕЛЬЕФ — плоское плато с реальными уклонами (по тегу incline
-   на настоящих спусках-«узвозах») и просевшими балками под
-   реальными мостами (по тегу bridge=yes)
+   МОСТЫ — полотно дугой поднимается над реальным рельефом
 ========================================================= */
 
-function getBaseRipple(x,z){
-    return Math.sin(x*0.02)*0.15 + Math.sin(z*0.023)*0.15;
-}
+const BRIDGES = [];       // проезжие/дворовые мосты — по ним едут машины
+const BRIDGE_RISE = 3.4;
+const PED_BRIDGE_RISE = 2.1;
 
-const TERRAIN_FEATURES = []; // {path, influence, profile(t)}
-const BRIDGES = [];          // {path, width, name}
-
-const BRIDGE_RISE = 3.4;    // насколько полотно моста приподнимается над обычным уровнем в середине пролёта
-const RAVINE_DEPTH = 3.0;   // насколько проседает земля/балка под мостом в середине пролёта
-
-// Дуга: 0 на обоих концах моста (плавный стык с обычной дорогой),
-// максимум в середине пролёта — так реальный мост и выглядит.
 function archProfile(t){
     t = Math.max(0, Math.min(1, t));
     return Math.sin(t*Math.PI);
 }
 
-(function buildTerrainFeatures(){
+(function buildBridges(){
     for(const r of OSM_DATA.roads){
-        if(!r.incline && !r.bridge) continue;
+        if(!r.bridge) continue;
+        if(r.cls !== 'main' && r.cls !== 'service') continue; // пешеходные мосты — отдельно, декоративно
         const points = [];
         for(let i=0;i<r.p.length;i+=2) points.push([r.p[i], r.p[i+1]]);
         const path = buildPath(points);
         if(path.total < 0.5) continue;
-
-        if(r.bridge){
-            TERRAIN_FEATURES.push({ path, influence:22, profile:(t)=> -RAVINE_DEPTH*archProfile(t) });
-            BRIDGES.push({ path, width:r.w, name:r.name||null });
-        }else if(r.incline){
-            const grade = 0.11; // ~11% уклон — типично для одесских узвозов/спусков
-            const drop = Math.min(20, path.total*grade);
-            const down = r.incline === 'down';
-            TERRAIN_FEATURES.push({
-                path, influence:13,
-                profile:(t)=> down ? -drop*t : -drop*(1-t)
-            });
-        }
+        BRIDGES.push({ path, width:r.w, name:r.name||null });
     }
 })();
 
-function getTerrainY(x, z){
-    let extra = 0;
-    for(const f of TERRAIN_FEATURES){
-        const d = distanceToPath(f.path, x, z);
-        if(d < f.influence){
-            const s = closestS(f.path, x, z);
-            const t = f.path.total>0 ? s/f.path.total : 0;
-            const blend = 1 - smoothstep01(0, f.influence, d);
-            extra += f.profile(t)*blend;
-        }
-    }
-    // страховка: несколько соседних мостов/уклонов не должны складываться
-    // в неправдоподобно глубокий провал
-    extra = THREE.MathUtils.clamp(extra, -8.5, 6);
-    return getBaseRipple(x,z) + extra;
-}
-
-const ROAD_HEIGHT_OFFSET = 0.12;
-function getRoadY(x, z){
-    return getTerrainY(x, z) + ROAD_HEIGHT_OFFSET;
-}
-
-// Высота полотна конкретного моста в точке (x,z): плавно поднимается
-// от уровня обычной дороги на въезде до максимума в середине пролёта —
-// именно по ЭТОЙ функции едут машины, когда они физически на мосту.
 function bridgeDeckYAt(bridge, x, z){
     const s = closestS(bridge.path, x, z);
     const t = bridge.path.total>0 ? s/bridge.path.total : 0;
-    return getBaseRipple(x,z) + archProfile(t)*BRIDGE_RISE + ROAD_HEIGHT_OFFSET;
+    return getTerrainY(x,z) + archProfile(t)*BRIDGE_RISE + ROAD_HEIGHT_OFFSET;
 }
 
-// Высота, по которой должна двигаться машина в точке (x,z) с учётом
-// текущего курса heading (рад): если машина едет ВДОЛЬ полотна моста —
-// поднимаем её на палубу; если пересекает ту же зону ПОПЕРЁК (едет по
-// дороге, проходящей под мостом понизу) — оставляем на обычной земле.
 function computeDrivingY(x, z, heading){
     for(const br of BRIDGES){
         const halfW = br.width/2+0.6;
@@ -222,7 +213,9 @@ try{
     if(typeof THREE === 'undefined') throw new Error('Three.js not loaded');
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x87a6bd);
-    scene.fog = new THREE.Fog(0x87a6bd, 170, 640);
+    // Туман настроен так, чтобы граница прогрузки чанков пряталась в
+    // дымке, а не хлопала прямо на виду
+    scene.fog = new THREE.Fog(0x87a6bd, 130, CHUNK_SIZE*(LOAD_RADIUS+0.4));
     camera = new THREE.PerspectiveCamera(65, innerWidth/innerHeight, 0.1, 1800);
     renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'high-performance', logarithmicDepthBuffer:true });
     renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
@@ -242,30 +235,25 @@ sun.position.set(150,220,110);
 scene.add(sun);
 
 /* =========================================================
-   MATERIALS
+   MATERIALS (общие для всех чанков — при выгрузке чанка их
+   удалять нельзя, удаляется только геометрия конкретного чанка)
 ========================================================= */
 
-const groundMat      = new THREE.MeshLambertMaterial({ color:0x33422f });
+const groundMat      = new THREE.MeshLambertMaterial({ vertexColors:true });
 const roadMatMain    = new THREE.MeshLambertMaterial({ color:0x2c2f32, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 });
 const roadMatService = new THREE.MeshLambertMaterial({ color:0x51544e, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 });
 const roadMatPed     = new THREE.MeshLambertMaterial({ color:0xb9a97e, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 });
 const roadMatBridge  = new THREE.MeshLambertMaterial({ color:0x44403a });
 const markMat        = new THREE.MeshBasicMaterial({ color:0xf4f4f0, polygonOffset:true, polygonOffsetFactor:-8, polygonOffsetUnits:-8 });
-const buildingMat     = new THREE.MeshLambertMaterial({ vertexColors:true, side:THREE.DoubleSide });
-const passageOpenMat = new THREE.MeshBasicMaterial({ color:0x0b0b0a });
-const passageFrameMat= new THREE.MeshLambertMaterial({ color:0xe7dcc2 });
-
-function roadMaterialFor(cls){
-    if(cls==='service') return roadMatService;
-    if(cls==='ped') return roadMatPed;
-    return roadMatMain;
-}
+const buildingMat    = new THREE.MeshLambertMaterial({ vertexColors:true, side:THREE.DoubleSide });
+const passageOpenMat = new THREE.MeshBasicMaterial({ color:0x0b0b0a, side:THREE.DoubleSide });
+const passageFrameMat= new THREE.MeshLambertMaterial({ color:0xe7dcc2, side:THREE.DoubleSide });
+const fenceMat        = new THREE.MeshLambertMaterial({ color:0x2e2b26, side:THREE.DoubleSide });
 
 /* =========================================================
-   МЕЛКОЗЕРНИСТЫЙ БАТЧЕР ГЕОМЕТРИИ — при тысячах объектов
-   (зданий, дорог, арок) нельзя создавать по отдельному Mesh
-   на каждый: это тысячи draw call'ов. Собираем всё в несколько
-   больших BufferGeometry.
+   БАТЧЕР ГЕОМЕТРИИ — build() теперь НЕ добавляет меш на сцену
+   сам (нужно для чанков: вызывающий код решает, в какую группу
+   его добавить и когда её удалить)
 ========================================================= */
 
 function createMeshMerger(material, useColors){
@@ -290,7 +278,6 @@ function createMeshMerger(material, useColors){
             geometry.computeVertexNormals();
             const mesh = new THREE.Mesh(geometry, material);
             mesh.frustumCulled = false;
-            scene.add(mesh);
             return mesh;
         }
     };
@@ -300,13 +287,14 @@ function createMeshMerger(material, useColors){
    WORLD DATA
 ========================================================= */
 
-const buildings = [];       // {polygon, minX,maxX,minZ,maxZ} — только для коллизий
+const buildings = [];       // {polygon,minX,maxX,minZ,maxZ,baseY,lowY} — коллизии, ВСЕГДА в памяти целиком
 const trafficCars = [];
 const checkpoints = [];
-const destructibles = [];
+const destructibles = [];   // деревья/светофоры текущих ЗАГРУЖЕННЫХ чанков
 
 /* =========================================================
-   ПРОСТРАНСТВЕННАЯ СЕТКА ДЛЯ ЗДАНИЙ (коллизии на ~5000 домов)
+   ПРОСТРАНСТВЕННАЯ СЕТКА ДЛЯ ЗДАНИЙ (коллизии — всегда полная,
+   не зависит от того, что сейчас видно на экране)
 ========================================================= */
 
 const GRID_CELL = 36;
@@ -341,7 +329,7 @@ function queryGrid(x,z,radius){
 }
 
 /* =========================================================
-   УЛИЦЫ — построены из полного реального экспорта OSM
+   УЛИЦЫ
 ========================================================= */
 
 const STREETS = OSM_DATA.roads.map(r=>{
@@ -349,32 +337,202 @@ const STREETS = OSM_DATA.roads.map(r=>{
     for(let i=0;i<r.p.length;i+=2) points.push([r.p[i], r.p[i+1]]);
     return { name:r.name||null, width:r.w, oneWay:!!r.o, cls:r.cls, bridge:!!r.bridge, points };
 });
-for(const st of STREETS) st.path = buildPath(st.points);
+for(const st of STREETS){
+    st.path = buildPath(st.points);
+    let minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
+    for(const [x,z] of st.points){
+        if(x<minX)minX=x; if(x>maxX)maxX=x;
+        if(z<minZ)minZ=z; if(z>maxZ)maxZ=z;
+    }
+    st.bbox = {minX,maxX,minZ,maxZ};
+}
 
 const DRIVABLE_STREETS = STREETS.filter(s => (s.cls==='main'||s.cls==='service') && s.path.total>10);
 const MAIN_STREETS = STREETS.filter(s => s.cls==='main' && s.path.total>10);
 
+function tooCloseToAnyStreet(x,z,margin,exclude){
+    for(const st of STREETS){
+        if(st===exclude) continue;
+        const bb = st.bbox;
+        if(x<bb.minX-margin||x>bb.maxX+margin||z<bb.minZ-margin||z>bb.maxZ+margin) continue;
+        if(distanceToPath(st.path,x,z) < st.width/2+margin) return true;
+    }
+    return false;
+}
+
 /* =========================================================
-   GROUND — крупный участок, поэтому сетка заметно крупнее шагом
+   ЧАНКИ — деление района на клетки CHUNK_SIZE, предрасчёт того,
+   что в какой клетке лежит (один раз при старте — дёшево, это
+   просто группировка ссылок, без построения геометрии)
 ========================================================= */
 
-const GROUND_STEP = 15;
-const GROUND_SEG_X = Math.max(4, Math.round((DIST_MAX_X-DIST_MIN_X)/GROUND_STEP));
-const GROUND_SEG_Z = Math.max(4, Math.round((DIST_MAX_Z-DIST_MIN_Z)/GROUND_STEP));
+function chunkOf(x,z){
+    return [Math.floor((x-DIST_MIN_X)/CHUNK_SIZE), Math.floor((z-DIST_MIN_Z)/CHUNK_SIZE)];
+}
+function chunkKeyOf(cx,cz){ return cx+','+cz; }
+const CHUNK_MAX_CX = Math.floor((DIST_MAX_X-DIST_MIN_X)/CHUNK_SIZE);
+const CHUNK_MAX_CZ = Math.floor((DIST_MAX_Z-DIST_MIN_Z)/CHUNK_SIZE);
+function chunkInRange(cx,cz){ return cx>=0 && cz>=0 && cx<=CHUNK_MAX_CX && cz<=CHUNK_MAX_CZ; }
 
-function createGround(){
-    const vertsPerRow = GROUND_SEG_X+1;
-    const vertices=[], uvs=[], indices=[];
-    for(let iz=0; iz<=GROUND_SEG_Z; iz++){
-        const z = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*iz/GROUND_SEG_Z;
-        for(let ix=0; ix<=GROUND_SEG_X; ix++){
-            const x = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*ix/GROUND_SEG_X;
-            vertices.push(x, getTerrainY(x,z), z);
-            uvs.push(ix/GROUND_SEG_X, iz/GROUND_SEG_Z);
+const buildingsByChunk = new Map();
+const passagesByChunk  = new Map();
+const signalsByChunk   = new Map();
+const crossingsByChunk = new Map();
+const treesByChunk     = new Map();
+const signsByChunk     = new Map();
+
+function bucketPush(map, key, val){
+    let arr = map.get(key);
+    if(!arr){ arr=[]; map.set(key,arr); }
+    arr.push(val);
+}
+
+/* ---- здания: коллизии считаем для ВСЕХ сразу (дёшево — числа),
+   визуальный меш строится позже, по чанкам ---- */
+(function initBuildings(){
+    for(let i=0;i<OSM_DATA.buildings.length;i++){
+        const b = OSM_DATA.buildings[i];
+        const pts = [];
+        for(let k=0;k<b.p.length;k+=2) pts.push([b.p[k], b.p[k+1]]);
+        if(pts.length<3) continue;
+
+        let baseY=-Infinity, lowY=Infinity, minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
+        let cx=0, cz=0;
+        for(const [x,z] of pts){
+            const y=getTerrainY(x,z);
+            if(y>baseY) baseY=y;
+            if(y<lowY) lowY=y;
+            if(x<minX)minX=x; if(x>maxX)maxX=x;
+            if(z<minZ)minZ=z; if(z>maxZ)maxZ=z;
+            cx+=x; cz+=z;
+        }
+        cx/=pts.length; cz/=pts.length;
+
+        buildings.push({ polygon:pts, minX,maxX,minZ,maxZ, baseY, lowY });
+        addToGrid(i, buildings[i]);
+
+        const [gx,gz] = chunkOf(cx,cz);
+        bucketPush(buildingsByChunk, chunkKeyOf(gx,gz), i);
+    }
+})();
+
+/* ---- арки-проходы, светофоры, переходы: бакет по точке ---- */
+(function initPointBuckets(){
+    for(let i=0;i<OSM_DATA.passages.length;i++){
+        const p = OSM_DATA.passages[i];
+        const [gx,gz] = chunkOf((p.x1+p.x2)/2, (p.z1+p.z2)/2);
+        bucketPush(passagesByChunk, chunkKeyOf(gx,gz), i);
+    }
+    for(let i=0;i<OSM_DATA.signals.length;i++){
+        const [x,z] = OSM_DATA.signals[i];
+        const [gx,gz] = chunkOf(x,z);
+        bucketPush(signalsByChunk, chunkKeyOf(gx,gz), i);
+    }
+    for(let i=0;i<OSM_DATA.crossings.length;i++){
+        const c = OSM_DATA.crossings[i];
+        const [gx,gz] = chunkOf(c.x,c.z);
+        bucketPush(crossingsByChunk, chunkKeyOf(gx,gz), i);
+    }
+})();
+
+/* ---- деревья: позиции считаем один раз заранее вдоль дворовых/
+   пешеходных улиц, с проверкой, что не попадают на проезжую часть ---- */
+const TREE_POINTS = [];
+(function computeTreePoints(){
+    const MAX_TREES = 2600;
+    for(const street of STREETS){
+        if(TREE_POINTS.length>=MAX_TREES) break;
+        if(street.cls==='main') continue;
+        const path = street.path;
+        const halfW = street.width/2;
+        for(let s=10; s<path.total-8 && TREE_POINTS.length<MAX_TREES; s+=26+Math.random()*16){
+            const p = samplePath(path,s,false);
+            const rx=-p.tz, rz=p.tx;
+            const side = Math.random()<0.5?-1:1;
+            const tx=p.x+rx*side*(halfW+2.4), tz=p.z+rz*side*(halfW+2.4);
+            if(!withinDistrict(tx,tz,4)) continue;
+            if(tooCloseToAnyStreet(tx,tz,1.4,street)) continue;
+            // Раньше проверялось только расстояние до других улиц, но НЕ
+            // до зданий — в плотной старой застройке дом мог стоять почти
+            // впритык к тротуару, и дерево оказывалось внутри его контура.
+            if(circleHitsBuilding({x:tx,z:tz}, 1.6)) continue;
+            TREE_POINTS.push({x:tx,z:tz});
         }
     }
-    for(let iz=0; iz<GROUND_SEG_Z; iz++){
-        for(let ix=0; ix<GROUND_SEG_X; ix++){
+    for(let i=0;i<TREE_POINTS.length;i++){
+        const [gx,gz] = chunkOf(TREE_POINTS[i].x, TREE_POINTS[i].z);
+        bucketPush(treesByChunk, chunkKeyOf(gx,gz), i);
+    }
+})();
+
+/* ---- таблички с названиями улиц: позиции заранее, с проверкой
+   что не попадают на проезжую часть ---- */
+const SIGN_POINTS = [];
+(function computeSignPoints(){
+    const SIGN_SPACING = 140;
+    const MAX_SIGNS = 260;
+    for(const st of MAIN_STREETS){
+        if(!st.name || SIGN_POINTS.length>=MAX_SIGNS) continue;
+        const count = Math.max(1, Math.floor(st.path.total/SIGN_SPACING));
+        for(let k=0;k<count && SIGN_POINTS.length<MAX_SIGNS;k++){
+            const s = (k+0.5)*st.path.total/count;
+            const p = samplePath(st.path, s, false);
+            const rx=-p.tz, rz=p.tx;
+            const sx = p.x+rx*(st.width/2+2.2), sz = p.z+rz*(st.width/2+2.2);
+            if(tooCloseToAnyStreet(sx,sz,1.0,st)) continue;
+            // Раньше не проверялось пересечение со зданиями — в переулках
+            // указатель мог оказаться внутри текстуры дома.
+            if(circleHitsBuilding({x:sx,z:sz}, 1.3)) continue;
+            SIGN_POINTS.push({x:sx,z:sz,text:st.name,rot:Math.atan2(p.tx,p.tz)});
+        }
+    }
+    for(let i=0;i<SIGN_POINTS.length;i++){
+        const [gx,gz] = chunkOf(SIGN_POINTS[i].x, SIGN_POINTS[i].z);
+        bucketPush(signsByChunk, chunkKeyOf(gx,gz), i);
+    }
+})();
+
+/* =========================================================
+   GROUND — сетка ЗЕМЛИ строится ИЗ ТЕХ ЖЕ узлов, что и ELEV_DATA
+   (без дополнительной билинейной пересборки), поэтому дорога,
+   которая считает свою высоту через ту же billinear-функцию,
+   больше не "плавает" относительно полотна земли между чанками.
+
+   Уровень воды определяется не по линии берега из OSM, а прямо по
+   реальным данным высот: модель поверхности (DSM) не видит сквозь
+   воду и возвращает для моря идеально плоский минимум — это надёжнее,
+   чем достраивать полигон по обрывкам линии coastline.
+========================================================= */
+
+const WATER_LEVEL = (function(){
+    let m = Infinity;
+    for(let i=0;i<ELEV_DATA.values.length;i++) if(ELEV_DATA.values[i]<m) m=ELEV_DATA.values[i];
+    return m + 0.35;
+})();
+const BEACH_BAND = 3.2; // метров выше уровня воды — песчаная полоса на стыке
+
+function createGround(){
+    const g = ELEV_DATA;
+    const segX = g.segX, segZ = g.segZ;
+    const vertsPerRow = segX+1;
+    const vertices=[], uvs=[], colors=[];
+    const landColor = new THREE.Color(0x33422f);
+    const sandColor = new THREE.Color(0xd8c48a);
+    for(let iz=0; iz<=segZ; iz++){
+        const z = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*iz/segZ;
+        for(let ix=0; ix<=segX; ix++){
+            const x = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*ix/segX;
+            const y = g.values[iz*vertsPerRow+ix];
+            vertices.push(x, y, z);
+            uvs.push(ix/segX, iz/segZ);
+            const t = THREE.MathUtils.clamp((y-WATER_LEVEL)/BEACH_BAND, 0, 1);
+            const c = sandColor.clone().lerp(landColor, t);
+            colors.push(c.r, c.g, c.b);
+        }
+    }
+    const indices=[];
+    for(let iz=0; iz<segZ; iz++){
+        for(let ix=0; ix<segX; ix++){
             const a=iz*vertsPerRow+ix, b=a+1, c=a+vertsPerRow, d=c+1;
             indices.push(a,c,b, b,c,d);
         }
@@ -382,6 +540,7 @@ function createGround(){
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices,3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs,2));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors,3));
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, groundMat);
@@ -390,9 +549,75 @@ function createGround(){
 }
 const ground = createGround();
 
+function createWaterMesh(){
+    const g = ELEV_DATA;
+    const segX = g.segX, segZ = g.segZ;
+    const vertsPerRow = segX+1;
+    const waterMat = new THREE.MeshLambertMaterial({ color:0x2f7fb8, transparent:true, opacity:0.88 });
+    const verts=[], idx=[]; let vc=0;
+    for(let iz=0; iz<segZ; iz++){
+        for(let ix=0; ix<segX; ix++){
+            const a=iz*vertsPerRow+ix, b=a+1, c=a+vertsPerRow, d=c+1;
+            const va=g.values[a], vb=g.values[b], vc2=g.values[c], vd=g.values[d];
+            if(va>WATER_LEVEL || vb>WATER_LEVEL || vc2>WATER_LEVEL || vd>WATER_LEVEL) continue;
+            const x0 = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*ix/segX;
+            const x1 = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*(ix+1)/segX;
+            const z0 = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*iz/segZ;
+            const z1 = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*(iz+1)/segZ;
+            const y = WATER_LEVEL + 0.08; // плоская гладь, чуть выше уровня "дна"
+            verts.push(x0,y,z0, x1,y,z0, x0,y,z1, x1,y,z1);
+            idx.push(vc,vc+2,vc+1, vc+1,vc+2,vc+3);
+            vc+=4;
+        }
+    }
+    if(!verts.length) return null;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
+    geometry.setIndex(idx);
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, waterMat);
+    scene.add(mesh);
+    return mesh;
+}
+createWaterMesh();
+
 /* =========================================================
-   ЗДАНИЯ — реальные контуры, выдавленные на реальную высоту,
-   объединённые в один меш (иначе ~5000 draw call'ов)
+   ЗАБОР ПО ПЕРИМЕТРУ — чтобы издалека было видно "дальше дороги нет"
+========================================================= */
+
+function createPerimeterFence(){
+    const merger = createMeshMerger(fenceMat, false);
+    const corners = [
+        [DIST_MIN_X,DIST_MIN_Z],[DIST_MAX_X,DIST_MIN_Z],
+        [DIST_MAX_X,DIST_MAX_Z],[DIST_MIN_X,DIST_MAX_Z],[DIST_MIN_X,DIST_MIN_Z]
+    ];
+    const fenceH = 2.2;
+    for(let e=0;e<4;e++){
+        const [x1,z1]=corners[e], [x2,z2]=corners[e+1];
+        const len = Math.hypot(x2-x1,z2-z1);
+        const steps = Math.max(2, Math.round(len/14));
+        let prev=null;
+        for(let i=0;i<=steps;i++){
+            const t=i/steps;
+            const x=x1+(x2-x1)*t, z=z1+(z2-z1)*t;
+            const y=getTerrainY(x,z);
+            const cur={x,y,z};
+            if(prev){
+                const verts=[prev.x,prev.y,prev.z, prev.x,prev.y+fenceH,prev.z, cur.x,cur.y,cur.z, cur.x,cur.y+fenceH,cur.z];
+                merger.add(verts,[0,1,2,1,3,2],[1,1,1]);
+            }
+            prev=cur;
+        }
+    }
+    const mesh = merger.build();
+    if(mesh) scene.add(mesh);
+}
+createPerimeterFence();
+
+/* =========================================================
+   КОЛЛИЗИИ СО ЗДАНИЯМИ — с «дверным проёмом» на месте реальных
+   арок (tunnel=building_passage). Работает по ПОЛНОМУ списку
+   buildings[] (он не зависит от того, что сейчас на экране).
 ========================================================= */
 
 function pointInPolygon(x,z,poly){
@@ -420,71 +645,6 @@ function distPointToPolygon(x,z,poly){
     return best;
 }
 
-function createBuildings(){
-    const merger = createMeshMerger(buildingMat, true);
-
-    for(const b of OSM_DATA.buildings){
-        const pts = [];
-        for(let i=0;i<b.p.length;i+=2) pts.push([b.p[i], b.p[i+1]]);
-
-        const shape = new THREE.Shape();
-        pts.forEach(([x,z],i)=>{ if(i===0) shape.moveTo(x,-z); else shape.lineTo(x,-z); });
-
-        let geometry;
-        try{
-            geometry = new THREE.ExtrudeGeometry(shape, { depth:b.h, bevelEnabled:false, curveSegments:1 });
-        }catch(e){ continue; }
-        geometry.rotateX(-Math.PI/2);
-
-        const posAttr = geometry.attributes.position;
-        if(!posAttr) continue;
-        const pos = posAttr.array;
-
-        let baseY=-Infinity, minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
-        for(const [x,z] of pts){
-            const y=getTerrainY(x,z);
-            if(y>baseY) baseY=y;
-            if(x<minX)minX=x; if(x>maxX)maxX=x;
-            if(z<minZ)minZ=z; if(z>maxZ)maxZ=z;
-        }
-        for(let i=1;i<pos.length;i+=3) pos[i]+=baseY;
-
-        const idxAttr = geometry.index;
-        let idxArr;
-        if(idxAttr){
-            idxArr = idxAttr.array;
-        }else{
-            // THREE.ExtrudeGeometry обычно НЕ индексирована — без этой
-            // ветки idxArr оставался пустым и здание не получало НИ
-            // ОДНОГО треугольника (при этом коллизия строится отдельно
-            // от геометрии и продолжала работать) — именно поэтому дома
-            // были полностью невидимы, а невидимая стена оставалась.
-            const n = pos.length/3;
-            idxArr = new Uint32Array(n);
-            for(let i=0;i<n;i++) idxArr[i]=i;
-        }
-
-        const isLandmark = !!b.landmark;
-        const hue = isLandmark?0.12:0.09+Math.random()*0.05;
-        const sat = isLandmark?0.10:0.20+Math.random()*0.10;
-        const light = isLandmark?0.74:0.42+Math.random()*0.14;
-        const c = new THREE.Color().setHSL(hue,sat,light);
-
-        merger.add(pos, idxArr, [c.r!==undefined?c.r:0.6, c.g!==undefined?c.g:0.5, c.b!==undefined?c.b:0.4]);
-
-        const bIndex = buildings.length;
-        buildings.push({ polygon:pts, minX,maxX,minZ,maxZ });
-        addToGrid(bIndex, buildings[bIndex]);
-    }
-
-    merger.build();
-}
-
-/* =========================================================
-   КОЛЛИЗИИ СО ЗДАНИЯМИ — с «дверным проёмом» на месте реальных
-   арок (tunnel=building_passage), иначе машина не заедет во двор
-========================================================= */
-
 function distPointToSegment(x,z,x1,z1,x2,z2){
     const dx=x2-x1, dz=z2-z1;
     const len2=dx*dx+dz*dz||1e-9;
@@ -499,6 +659,17 @@ function nearAnyPassage(x,z){
         if(distPointToSegment(x,z,p.x1,p.z1,p.x2,p.z2) < p.w/2+1.0) return true;
     }
     return false;
+}
+
+function findNearestBuildingBaseY(x,z){
+    const candidates = queryGrid(x,z,20);
+    let best=null, bestD=Infinity;
+    for(const idx of candidates){
+        const b = buildings[idx];
+        const d = distPointToPolygon(x,z,b.polygon);
+        if(d<bestD){ bestD=d; best=b; }
+    }
+    return best ? best.baseY : getTerrainY(x,z);
 }
 
 function circleHitsBuilding(position, radius){
@@ -526,8 +697,200 @@ function moveWithBuildingCollision(object, dx, dz, radius){
 }
 
 /* =========================================================
-   ДОРОЖНОЕ ПОЛОТНО — объединённые меши по классам + отдельно
-   мосты (приподняты над реальной просевшей балкой)
+   ЧАНК-ЗАГРУЗЧИКИ: ЗДАНИЯ
+========================================================= */
+
+/* =========================================================
+   ДЕТЕРМИНИРОВАННАЯ СТИЛИЗАЦИЯ ЗДАНИЙ — один и тот же дом всегда
+   выглядит одинаково между перезапусками (сид берётся из его
+   постоянного ID, а не из Math.random())
+========================================================= */
+
+function hashSeed(str){
+    let h = 2166136261;
+    for(let i=0;i<str.length;i++){
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h>>>0) || 1;
+}
+function seededRandom(seed){
+    let s = seed>>>0;
+    return function(){
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        return s / 4294967296;
+    };
+}
+
+const KIND_PALETTE = {
+    residential: {hue:[0.06,0.12], sat:[0.18,0.30], light:[0.40,0.56]},
+    commercial:  {hue:[0.09,0.14], sat:[0.14,0.24], light:[0.54,0.66]},
+    public:      {hue:[0.10,0.13], sat:[0.07,0.15], light:[0.66,0.78]},
+    industrial:  {hue:[0.05,0.08], sat:[0.05,0.11], light:[0.38,0.47]}
+};
+
+function buildingColorFor(bData){
+    const rng = seededRandom(hashSeed(bData.id || 'B'));
+    if(bData.landmark){
+        const hue=0.12+rng()*0.02, sat=0.08+rng()*0.06, light=0.72+rng()*0.06;
+        return new THREE.Color().setHSL(hue,sat,light);
+    }
+    const pal = KIND_PALETTE[bData.kind] || KIND_PALETTE.residential;
+    const hue = pal.hue[0] + rng()*(pal.hue[1]-pal.hue[0]);
+    const sat = pal.sat[0] + rng()*(pal.sat[1]-pal.sat[0]);
+    const light = pal.light[0] + rng()*(pal.light[1]-pal.light[0]);
+    return new THREE.Color().setHSL(hue,sat,light);
+}
+
+/* =========================================================
+   ТАБЛИЧКИ С НОМЕРАМИ ДОМОВ — по реальным addr:housenumber из OSM
+========================================================= */
+
+const plaqueTextureCache = new Map();
+function makePlaqueTexture(street, number){
+    const key = (street||'')+'|'+number;
+    let tex = plaqueTextureCache.get(key);
+    if(tex) return tex;
+    const canvas = document.createElement('canvas');
+    canvas.width=220; canvas.height=110;
+    const c = canvas.getContext('2d');
+    c.fillStyle = '#1c3f6e'; c.fillRect(0,0,220,110);
+    c.strokeStyle = '#f4f4f4'; c.lineWidth=5; c.strokeRect(4,4,212,102);
+    c.fillStyle = '#ffffff';
+    if(street){
+        let s = street;
+        if(s.length>24) s = s.slice(0,23)+'…';
+        c.font = '17px Arial';
+        c.textAlign='center'; c.textBaseline='top';
+        c.fillText(s, 110, 10);
+    }
+    c.font = 'bold 52px Arial';
+    c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(String(number), 110, 70);
+    const texture = new THREE.CanvasTexture(canvas);
+    plaqueTextureCache.set(key, texture);
+    return texture;
+}
+
+function pickPlaqueEdge(pts){
+    let best=null, bestD=Infinity;
+    const n = pts.length;
+    for(let i=0;i<n;i++){
+        const [x1,z1]=pts[i], [x2,z2]=pts[(i+1)%n];
+        const mx=(x1+x2)/2, mz=(z1+z2)/2;
+        let d = Infinity;
+        for(const st of STREETS){
+            if(st.cls==='ped') continue;
+            const bb=st.bbox;
+            if(mx<bb.minX-45||mx>bb.maxX+45||mz<bb.minZ-45||mz>bb.maxZ+45) continue;
+            const dd = distanceToPath(st.path, mx, mz);
+            if(dd<d) d=dd;
+        }
+        const elen = Math.hypot(x2-x1,z2-z1);
+        if(elen < 1.5) continue; // слишком короткое ребро (например, край выемки арки)
+        if(d<bestD){ bestD=d; best={x1,z1,x2,z2,mx,mz}; }
+    }
+    return best;
+}
+
+function createAddressPlaque(bData, baseY, pts){
+    const edge = pickPlaqueEdge(pts);
+    if(!edge) return null;
+    const ex = edge.x2-edge.x1, ez = edge.z2-edge.z1;
+    const el = Math.hypot(ex,ez)||1;
+    const nx = ez/el, nz = -ex/el;
+
+    let cx=0, cz=0; for(const [x,z] of pts){ cx+=x; cz+=z; } cx/=pts.length; cz/=pts.length;
+    const toEdgeX = edge.mx-cx, toEdgeZ = edge.mz-cz;
+    const outSign = (nx*toEdgeX+nz*toEdgeZ) >= 0 ? 1 : -1;
+    const onx = nx*outSign, onz = nz*outSign;
+
+    const px = edge.mx + onx*0.08, pz = edge.mz + onz*0.08;
+    const texture = makePlaqueTexture(bData.street, bData.addr);
+    const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.4, 1.38),
+        new THREE.MeshBasicMaterial({ map:texture })
+    );
+    mesh.position.set(px, baseY+2.4, pz);
+    mesh.rotation.y = Math.atan2(onx, onz);
+    return mesh;
+}
+
+function loadChunkBuildings(cx,cz){
+    const idxList = buildingsByChunk.get(chunkKeyOf(cx,cz));
+    if(!idxList || !idxList.length) return null;
+
+    const merger = createMeshMerger(buildingMat, true);
+    const plaques = [];
+
+    for(const bi of idxList){
+        const bData = OSM_DATA.buildings[bi];
+        const rec = buildings[bi];
+        const pts = rec.polygon;
+        const baseY = rec.baseY, lowY = rec.lowY;
+
+        const shape = new THREE.Shape();
+        pts.forEach(([x,z],i)=>{ if(i===0) shape.moveTo(x,-z); else shape.lineTo(x,-z); });
+
+        let geometry;
+        try{
+            geometry = new THREE.ExtrudeGeometry(shape, { depth:bData.h, bevelEnabled:false, curveSegments:1 });
+        }catch(e){ continue; }
+        geometry.rotateX(-Math.PI/2);
+
+        const posAttr = geometry.attributes.position;
+        if(!posAttr) continue;
+        const pos = posAttr.array;
+        for(let i=1;i<pos.length;i+=3) pos[i]+=baseY;
+
+        const idxAttr = geometry.index;
+        let idxArr;
+        if(idxAttr){
+            idxArr = idxAttr.array;
+        }else{
+            const n = pos.length/3;
+            idxArr = new Uint32Array(n);
+            for(let i=0;i<n;i++) idxArr[i]=i;
+        }
+
+        const c = buildingColorFor(bData);
+        const col = [c.r,c.g,c.b];
+
+        merger.add(pos, idxArr, col);
+
+        // ЦОКОЛЬ: на реальном рельефе фундамент здания мог "выходить"
+        // из земли не всеми углами — тянем стену вниз до нижней точки
+        // под площадкой здания, чтобы щели не было ни с одной стороны.
+        if(baseY - lowY > 0.15){
+            const skirtBottom = lowY - 0.5;
+            const n = pts.length;
+            const sVerts=[], sIdx=[]; let vc=0;
+            for(let i=0;i<n;i++){
+                const [x1,z1]=pts[i], [x2,z2]=pts[(i+1)%n];
+                sVerts.push(x1,baseY,z1, x2,baseY,z2, x1,skirtBottom,z1, x2,skirtBottom,z2);
+                sIdx.push(vc,vc+2,vc+1, vc+1,vc+2,vc+3);
+                vc+=4;
+            }
+            merger.add(sVerts, sIdx, col);
+        }
+
+        if(bData.addr){
+            const plaque = createAddressPlaque(bData, baseY, pts);
+            if(plaque) plaques.push(plaque);
+        }
+    }
+
+
+    const mesh = merger.build();
+    if(!mesh) return null;
+    const group = new THREE.Group();
+    group.add(mesh);
+    for(const pl of plaques) group.add(pl);
+    return group;
+}
+
+/* =========================================================
+   ЧАНК-ЗАГРУЗЧИКИ: ДОРОГИ + РАЗМЕТКА
 ========================================================= */
 
 function addEndCap(merger, point, r, outward, halfWidth, y){
@@ -544,75 +907,47 @@ function addEndCap(merger, point, r, outward, halfWidth, y){
     merger.add(verts, idx, [0.5,0.5,0.5]);
 }
 
-function addRoadRibbon(merger, street, elevate){
+function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1){
     const path = street.path;
     if(path.total<0.3) return;
     const halfW = street.width/2;
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
 
-    const verts=[], idx=[];
-    let firstEdge=null,lastEdge=null;
-
+    let prev = null;
     for(let i=0;i<=stepsCount;i++){
         const s = path.total*i/stepsCount;
         const p = samplePath(path, s, false);
         const rx=-p.tz, rz=p.tx;
         const lx=p.x-rx*halfW, lz=p.z-rz*halfW;
         const rxp=p.x+rx*halfW, rzp=p.z+rz*halfW;
-
         const ly = elevate ? elevate(lx,lz) : getRoadY(lx,lz);
         const ry = elevate ? elevate(rxp,rzp) : getRoadY(rxp,rzp);
+        const cur = {p, l:{x:lx,y:ly,z:lz}, r:{x:rxp,y:ry,z:rzp}};
 
-        verts.push(lx,ly,lz, rxp,ry,rzp);
-        if(i===0) firstEdge={p,r:{x:rx,z:rz},y:(ly+ry)/2};
-        if(i===stepsCount) lastEdge={p,r:{x:rx,z:rz},y:(ly+ry)/2};
-
-        if(i<stepsCount){
-            const n=i*2;
-            idx.push(n,n+1,n+2, n+1,n+3,n+2);
-        }
-    }
-    merger.add(verts, idx, [1,1,1]);
-
-    if(firstEdge) addEndCap(merger, firstEdge.p, firstEdge.r, {x:-firstEdge.p.tx,z:-firstEdge.p.tz}, halfW, firstEdge.y);
-    if(lastEdge) addEndCap(merger, lastEdge.p, lastEdge.r, {x:lastEdge.p.tx,z:lastEdge.p.tz}, halfW, lastEdge.y);
-}
-
-function createWorld(){
-    const mergerMain = createMeshMerger(roadMatMain, false);
-    const mergerService = createMeshMerger(roadMatService, false);
-    const mergerPed = createMeshMerger(roadMatPed, false);
-    const mergerBridge = createMeshMerger(roadMatBridge, false);
-    const mergerMark = createMeshMerger(markMat, false);
-
-    for(const street of STREETS){
-        if(street.bridge){
-            const bridgeRef = { path: street.path };
-            addRoadRibbon(mergerBridge, street, (x,z)=>bridgeDeckYAt(bridgeRef,x,z));
-        }else if(street.cls==='service'){
-            addRoadRibbon(mergerService, street);
-        }else if(street.cls==='ped'){
-            addRoadRibbon(mergerPed, street);
-        }else{
-            addRoadRibbon(mergerMain, street);
+        if(prev){
+            const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
+            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1){
+                const verts=[prev.l.x,prev.l.y,prev.l.z, prev.r.x,prev.r.y,prev.r.z, cur.l.x,cur.l.y,cur.l.z, cur.r.x,cur.r.y,cur.r.z];
+                merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
+            }
         }
 
-        if(street.cls==='main' && !street.bridge) addMarkings(mergerMark, street);
+        if(i===0 && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1){
+            addEndCap(merger, p, {x:rx,z:rz}, {x:-p.tx,z:-p.tz}, halfW, (ly+ry)/2);
+        }
+        if(i===stepsCount && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1){
+            addEndCap(merger, p, {x:rx,z:rz}, {x:p.tx,z:p.tz}, halfW, (ly+ry)/2);
+        }
+        prev = cur;
     }
-
-    mergerMain.build();
-    mergerService.build();
-    mergerPed.build();
-    mergerBridge.build();
-    mergerMark.build();
-
-    createBridgePiers();
 }
 
-function addMarkings(merger, street){
+function addMarkingsClipped(merger, street, x0,x1,z0,z1){
     const path = street.path;
-    const markW=0.85, yOff=0.03, subLen=3.5;
+    // Реальная ширина дорожной разметки — ~10-15 см, а не почти метр,
+    // как было раньше (0.85 выглядело как жирная белая полоса-ошибка).
+    const markW=0.14, yOff=0.04, subLen=3.5;
 
     function line(perpOffset, dash, gap){
         for(let s=0; s<path.total; s+=dash+gap){
@@ -621,6 +956,8 @@ function addMarkings(merger, street){
             for(let k=0;k<subSteps;k++){
                 const sa=s+(sEnd-s)*k/subSteps, sb=s+(sEnd-s)*(k+1)/subSteps;
                 const pa=samplePath(path,sa,false), pb=samplePath(path,sb,false);
+                const midX=(pa.x+pb.x)/2, midZ=(pa.z+pb.z)/2;
+                if(midX<x0||midX>=x1||midZ<z0||midZ>=z1) continue;
                 const ra=-pa.tz, rza=pa.tx, rb=-pb.tz, rzb=pb.tx;
                 const ax=pa.x+ra*perpOffset, az=pa.z+rza*perpOffset;
                 const bx=pb.x+rb*perpOffset, bz=pb.z+rzb*perpOffset;
@@ -631,7 +968,6 @@ function addMarkings(merger, street){
             }
         }
     }
-
     if(street.oneWay){
         const edge = street.width/2-1.3;
         line(-edge, street.path.total*2+10, 0);
@@ -641,12 +977,74 @@ function addMarkings(merger, street){
     }
 }
 
-function createBridgePiers(){
+function loadChunkRoads(cx,cz){
+    const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
+    const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
+    const margin = 60;
+
+    const mergerMain = createMeshMerger(roadMatMain,false);
+    const mergerService = createMeshMerger(roadMatService,false);
+    const mergerPed = createMeshMerger(roadMatPed,false);
+    const mergerBridge = createMeshMerger(roadMatBridge,false);
+    const mergerPedBridge = createMeshMerger(roadMatPed,false);
+    const mergerMark = createMeshMerger(markMat,false);
+    let any = false;
+
+    for(const street of STREETS){
+        const bb = street.bbox;
+        if(bb.maxX < x0-margin || bb.minX > x1+margin) continue;
+        if(bb.maxZ < z0-margin || bb.minZ > z1+margin) continue;
+        any = true;
+
+        let targetMerger, elevateFn = null;
+        if(street.bridge && (street.cls==='main'||street.cls==='service')){
+            targetMerger = mergerBridge;
+            const brRef = { path: street.path };
+            elevateFn = (x,z)=>bridgeDeckYAt(brRef,x,z);
+        }else if(street.bridge && street.cls==='ped'){
+            targetMerger = mergerPedBridge;
+            const brRef = { path: street.path };
+            elevateFn = (x,z)=>{
+                const s = closestS(brRef.path,x,z);
+                const t = brRef.path.total>0 ? s/brRef.path.total : 0;
+                return getTerrainY(x,z) + archProfile(t)*PED_BRIDGE_RISE + ROAD_HEIGHT_OFFSET;
+            };
+        }else if(street.cls==='service'){
+            targetMerger = mergerService;
+        }else if(street.cls==='ped'){
+            targetMerger = mergerPed;
+        }else{
+            targetMerger = mergerMain;
+        }
+
+        addRoadRibbonClipped(targetMerger, street, elevateFn, x0,x1,z0,z1);
+        if(street.cls==='main' && !street.bridge) addMarkingsClipped(mergerMark, street, x0,x1,z0,z1);
+    }
+
+    if(!any) return null;
+
+    const group = new THREE.Group();
+    for(const m of [mergerMain,mergerService,mergerPed,mergerBridge,mergerPedBridge,mergerMark]){
+        const mesh = m.build();
+        if(mesh) group.add(mesh);
+    }
+    return group.children.length ? group : null;
+}
+
+function loadChunkBridgeExtras(cx,cz){
+    // Опоры и перила мостов — рисуем в том чанке, где расположена
+    // соответствующая точка пролёта
+    const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
+    const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
+    const group = new THREE.Group();
+    let any=false;
+
     for(const br of BRIDGES){
         const n = Math.max(1, Math.floor(br.path.total/14));
         for(let i=1;i<n;i++){
             const s = br.path.total*i/n;
             const p = samplePath(br.path, s, false);
+            if(p.x<x0||p.x>=x1||p.z<z0||p.z>=z1) continue;
             const y0 = bridgeDeckYAt(br, p.x, p.z);
             const yGround = getTerrainY(p.x,p.z);
             const h = Math.max(0.6, y0-yGround);
@@ -655,13 +1053,12 @@ function createBridgePiers(){
                 new THREE.MeshLambertMaterial({ color:0x5a564c })
             );
             pier.position.set(p.x, yGround+h/2, p.z);
-            scene.add(pier);
+            group.add(pier); any=true;
         }
-        // перила по краям моста
-        const railGeom = [];
+
         const steps = Math.max(2, Math.round(br.path.total/4));
         for(const side of [-1,1]){
-            const verts=[], idx=[];
+            let prev=null;
             for(let i=0;i<=steps;i++){
                 const s = br.path.total*i/steps;
                 const p = samplePath(br.path, s, false);
@@ -669,51 +1066,67 @@ function createBridgePiers(){
                 const x = p.x+rx*side*(br.width/2);
                 const z = p.z+rz*side*(br.width/2);
                 const yBase = bridgeDeckYAt(br, x, z);
-                verts.push(x,yBase,z, x,yBase+0.55,z);
-                if(i<steps){ const n2=i*2; idx.push(n2,n2+1,n2+2, n2+1,n2+3,n2+2); }
+                const cur={x,z,yBase};
+                if(prev){
+                    const midX=(prev.x+cur.x)/2, midZ=(prev.z+cur.z)/2;
+                    if(midX>=x0&&midX<x1&&midZ>=z0&&midZ<z1){
+                        const verts=[prev.x,prev.yBase,prev.z, prev.x,prev.yBase+0.55,prev.z, cur.x,cur.yBase,cur.z, cur.x,cur.yBase+0.55,cur.z];
+                        const geometry = new THREE.BufferGeometry();
+                        geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
+                        geometry.setIndex([0,1,2,1,3,2]);
+                        geometry.computeVertexNormals();
+                        const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color:0x2b2b28, side:THREE.DoubleSide }));
+                        mesh.frustumCulled=false;
+                        group.add(mesh); any=true;
+                    }
+                }
+                prev=cur;
             }
-            const geometry = new THREE.BufferGeometry();
-            geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
-            geometry.setIndex(idx);
-            geometry.computeVertexNormals();
-            const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color:0x2b2b28, side:THREE.DoubleSide }));
-            mesh.frustumCulled=false;
-            scene.add(mesh);
         }
     }
+    return any ? group : null;
 }
 
 /* =========================================================
-   АРКИ-ПРОХОДЫ СКВОЗЬ ЗДАНИЯ — по реальным tunnel=building_passage:
-   тёмный проём + рама, ориентированные строго по направлению
-   настоящего прохода (а не абстрактная «палка»)
+   ЧАНК-ЗАГРУЗЧИКИ: АРКИ-ПРОХОДЫ СКВОЗЬ ЗДАНИЯ
 ========================================================= */
 
-function createBuildingPassages(){
-    const openMerger = createMeshMerger(passageOpenMat, false);
+function loadChunkPassages(cx,cz){
+    const idxList = passagesByChunk.get(chunkKeyOf(cx,cz));
+    if(!idxList || !idxList.length) return null;
+
     const frameMerger = createMeshMerger(passageFrameMat, false);
 
-    for(const p of OSM_DATA.passages){
+    for(const pi of idxList){
+        const p = OSM_DATA.passages[pi];
         const dx=p.x2-p.x1, dz=p.z2-p.z1;
         const len=Math.hypot(dx,dz)||1;
         const tx=dx/len, tz=dz/len, rx=-tz, rz=tx;
-        const midX=(p.x1+p.x2)/2, midZ=(p.z1+p.z2)/2;
+        // bx/bz — точная позиция выреза в контуре здания (см. build_osm_data2.py);
+        // если по какой-то причине вырез не удался, используем середину прохода
+        const midX = (p.bx!==undefined) ? p.bx : (p.x1+p.x2)/2;
+        const midZ = (p.bz!==undefined) ? p.bz : (p.z1+p.z2)/2;
         const w = p.w, h=3.3;
-        const y = getTerrainY(midX,midZ);
 
-        // тёмный проём — тонкая вертикальная пластина поперёк прохода
+        // высота — от БЛИЖАЙШЕГО здания (та же плита, что и у его
+        // собственного цоколя), а не от независимой точки рельефа —
+        // иначе на реальном склоне арка могла "оторваться" от дома
+        const y = findNearestBuildingBaseY(midX,midZ);
+
+        // Перемычка (архитрав) над проёмом — теперь в контуре здания
+        // есть НАСТОЯЩИЙ вырез (см. build_osm_data2.py), поэтому
+        // достаточно только рамки сверху и по бокам для читаемости,
+        // без отдельной "фальшивой" тёмной плиты — она больше не нужна
+        // и раньше как раз пряталась внутри сплошного объёма здания.
         {
-            const hx = rx*w/2, hz = rz*w/2;
+            const hx1 = rx*(w/2), hz1 = rz*(w/2);
+            const bx0=-tx*0.6, bz0=-tz*0.6, bx1=tx*0.6, bz1=tz*0.6;
             const verts = [
-                midX-hx, y, midZ-hz,
-                midX+hx, y, midZ+hz,
-                midX-hx, y+h, midZ-hz,
-                midX+hx, y+h, midZ+hz
+                midX-hx1+bx0,y+h,midZ-hz1+bz0, midX+hx1+bx0,y+h,midZ+hz1+bz0,
+                midX-hx1+bx1,y+h,midZ-hz1+bz1, midX+hx1+bx1,y+h,midZ+hz1+bz1
             ];
-            openMerger.add(verts, [0,1,2,1,3,2], [0,0,0]);
+            frameMerger.add(verts, [0,1,2,1,3,2], [1,1,1]);
         }
-
-        // перемычка сверху
         {
             const hx = rx*(w/2+0.4), hz = rz*(w/2+0.4);
             const y0=y+h, y1=y+h+0.5;
@@ -727,95 +1140,51 @@ function createBuildingPassages(){
             const idx=[0,1,2,1,3,2, 4,6,5,5,6,7, 0,2,4,2,6,4, 1,5,3,3,5,7];
             frameMerger.add(verts, idx, [1,1,1]);
         }
-
-        // боковые "косяки"
         for(const side of [-1,1]){
-            const cx = midX+rx*side*w/2, cz = midZ+rz*side*w/2;
-            const hx = tx*0.3, hz = tz*0.3;
+            const cx2 = midX+rx*side*w/2, cz2 = midZ+rz*side*w/2;
+            const hx = tx*0.6, hz = tz*0.6;
             const verts=[
-                cx-hx,y,cz-hz, cx+hx,y,cz+hz,
-                cx-hx,y+h,cz-hz, cx+hx,y+h,cz+hz
+                cx2-hx,y,cz2-hz, cx2+hx,y,cz2+hz,
+                cx2-hx,y+h,cz2-hz, cx2+hx,y+h,cz2+hz
             ];
             frameMerger.add(verts, [0,1,2,1,3,2], [1,1,1]);
         }
     }
 
-    openMerger.build();
-    frameMerger.build();
+    const group = new THREE.Group();
+    const m2 = frameMerger.build(); if(m2) group.add(m2);
+    return group.children.length ? group : null;
 }
 
 /* =========================================================
-   ТАБЛИЧКИ С НАЗВАНИЯМИ УЛИЦ — реальные названия из OSM,
-   несколько штук вдоль каждой достаточно длинной улицы
+   ЧАНК-ЗАГРУЗЧИКИ: ПЕРЕХОДЫ (зебра)
 ========================================================= */
 
-function makeSignTexture(text){
-    const canvas = document.createElement('canvas');
-    canvas.width=512; canvas.height=128;
-    const c = canvas.getContext('2d');
-    c.fillStyle='#f4f4ef'; c.fillRect(0,0,512,128);
-    c.strokeStyle='#1f3d24'; c.lineWidth=8; c.strokeRect(5,5,502,118);
-    c.fillStyle='#16281a';
-    let fontSize=42;
-    c.font='bold '+fontSize+'px Arial';
-    while(c.measureText(text).width>470 && fontSize>18){ fontSize-=2; c.font='bold '+fontSize+'px Arial'; }
-    c.textAlign='center'; c.textBaseline='middle';
-    c.fillText(text,256,64);
-    return new THREE.CanvasTexture(canvas);
-}
-
-const signTextureCache = new Map();
-function createStreetSign(x,z,text,rotY){
-    const y = getTerrainY(x,z);
-    const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.08,0.08,2.7,6),
-        new THREE.MeshLambertMaterial({ color:0x3a3a3a })
-    );
-    pole.position.set(x,y+1.35,z);
-    scene.add(pole);
-
-    let texture = signTextureCache.get(text);
-    if(!texture){ texture = makeSignTexture(text); signTextureCache.set(text,texture); }
-    const plane = new THREE.Mesh(
-        new THREE.PlaneGeometry(4.0,1.0),
-        new THREE.MeshBasicMaterial({ map:texture, side:THREE.DoubleSide })
-    );
-    plane.position.set(x,y+2.55,z);
-    plane.rotation.y = rotY;
-    scene.add(plane);
-}
-
-function createStreetSigns(){
-    const SIGN_SPACING = 140;
-    let placed = 0;
-    const MAX_SIGNS = 260;
-    for(const st of MAIN_STREETS){
-        if(!st.name) continue;
-        const count = Math.max(1, Math.floor(st.path.total/SIGN_SPACING));
-        for(let k=0;k<count && placed<MAX_SIGNS;k++){
-            const s = (k+0.5)*st.path.total/count;
-            const p = samplePath(st.path, s, false);
-            const rx=-p.tz, rz=p.tx;
-            const sx = p.x+rx*(st.width/2+2.0);
-            const sz = p.z+rz*(st.width/2+2.0);
-            if(circleHitsBuilding({x:sx,z:sz},1.2)) continue;
-            createStreetSign(sx, sz, st.name, Math.atan2(p.tx,p.tz));
-            placed++;
-        }
+function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
+    const rx=-tz, rz=tx;
+    const stripeCount=5;
+    for(let i=0;i<stripeCount;i++){
+        const off=(i-(stripeCount-1)/2)*1.05;
+        const px=cx+tx*off, pz=cz+tz*off;
+        const halfLen=roadWidth*0.42, halfW=0.32;
+        const x1=px+rx*halfLen, z1=pz+rz*halfLen;
+        const x2=px-rx*halfLen, z2=pz-rz*halfLen;
+        const y=getRoadY(px,pz)+0.045;
+        const verts=[
+            x1-tx*halfW,y,z1-tz*halfW, x1+tx*halfW,y,z1+tz*halfW,
+            x2-tx*halfW,y,z2-tz*halfW, x2+tx*halfW,y,z2+tz*halfW
+        ];
+        merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
     }
 }
 
-/* =========================================================
-   ПЕШЕХОДНЫЕ ПЕРЕХОДЫ — по реальным точкам crossing, с
-   направлением, привязанным к дороге ТОПОЛОГИЧЕСКИ (через
-   общий узел OSM), а не через поиск ближайшей линии — иначе
-   на плотных перекрёстках зебра иногда цеплялась не за ту
-   улицу и рисовалась поперёк
-========================================================= */
+function loadChunkCrossings(cx,cz){
+    const idxList = crossingsByChunk.get(chunkKeyOf(cx,cz));
+    if(!idxList || !idxList.length) return null;
 
-function createCrossings(){
     const merger = createMeshMerger(markMat, false);
-    for(const c of OSM_DATA.crossings){
+    for(const ci of idxList){
+        const c = OSM_DATA.crossings[ci];
         let tx,tz,width;
         if(c.t){
             tx=c.t[0]; tz=c.t[1]; width=c.w;
@@ -832,32 +1201,18 @@ function createCrossings(){
         }
         drawCrosswalk(merger, c.x, c.z, tx, tz, width);
     }
-    merger.build();
-}
-
-function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
-    const rx=-tz, rz=tx;
-    const stripeCount=5;
-    for(let i=0;i<stripeCount;i++){
-        const off=(i-(stripeCount-1)/2)*1.05;
-        const px=cx+tx*off, pz=cz+tz*off;
-        const halfLen=roadWidth*0.42, halfW=0.32;
-        const x1=px+rx*halfLen, z1=pz+rz*halfLen;
-        const x2=px-rx*halfLen, z2=pz-rz*halfLen;
-        const y=getRoadY(px,pz)+0.035;
-        const verts=[
-            x1-tx*halfW,y,z1-tz*halfW, x1+tx*halfW,y,z1+tz*halfW,
-            x2-tx*halfW,y,z2-tz*halfW, x2+tx*halfW,y,z2+tz*halfW
-        ];
-        merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
-    }
+    const mesh = merger.build();
+    if(!mesh) return null;
+    const group = new THREE.Group();
+    group.add(mesh);
+    return group;
 }
 
 /* =========================================================
-   СВЕТОФОРЫ — по реальным точкам traffic_signals
+   ЧАНК-ЗАГРУЗЧИКИ: СВЕТОФОРЫ И ДЕРЕВЬЯ (деструктибл-объекты)
 ========================================================= */
 
-function createTrafficLight(x,z,facing){
+function createTrafficLightMesh(x,z,facing){
     const group = new THREE.Group();
     const poleHeight=5.6;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11,0.14,poleHeight,8), new THREE.MeshLambertMaterial({ color:0x3a3d40 }));
@@ -873,66 +1228,214 @@ function createTrafficLight(x,z,facing){
     }
     group.rotation.y=facing;
     group.position.set(x, getTerrainY(x,z), z);
-    scene.add(group);
-    destructibles.push({ mesh:group, radius:0.5, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0 });
+    return group;
 }
 
-function createTrafficLights(){
-    const MAX_SIGNALS = 120;
-    let n=0;
-    for(const [x,z] of OSM_DATA.signals){
-        if(n>=MAX_SIGNALS) break;
-        createTrafficLight(x-2.2,z-2.2, Math.PI*0.75);
-        createTrafficLight(x+2.2,z+2.2, -Math.PI*0.25);
-        n++;
+function createTreeMesh(x,z){
+    const group = new THREE.Group();
+    const trunkHeight=2.6+Math.random()*1.1;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18,0.26,trunkHeight,6), new THREE.MeshLambertMaterial({ color:0x4a3220 }));
+    trunk.position.y=trunkHeight/2; group.add(trunk);
+
+    // Каштан: широкая округлая крона (а не конус, как хвойное дерево) —
+    // несколько перекрывающихся сплюснутых сфер вместо ярусов конусов
+    const foliageColor = new THREE.Color().setHSL(0.30+Math.random()*0.04, 0.42, 0.30+Math.random()*0.07);
+    const material = new THREE.MeshLambertMaterial({ color: foliageColor });
+    const crownY = trunkHeight + 1.5;
+    const mainR = 1.9+Math.random()*0.4;
+    const main = new THREE.Mesh(new THREE.SphereGeometry(mainR,8,6), material);
+    main.position.set(0, crownY, 0);
+    main.scale.set(1, 0.72, 1);
+    group.add(main);
+
+    const lobes = 3;
+    for(let i=0;i<lobes;i++){
+        const a = (i/lobes)*Math.PI*2 + Math.random()*0.6;
+        const r = mainR*0.62;
+        const lobe = new THREE.Mesh(new THREE.SphereGeometry(mainR*0.62,7,5), material);
+        lobe.position.set(Math.cos(a)*r*0.7, crownY+0.3+Math.random()*0.3, Math.sin(a)*r*0.7);
+        lobe.scale.set(1, 0.68, 1);
+        group.add(lobe);
     }
+
+    group.position.set(x, getTerrainY(x,z), z);
+    return group;
+}
+
+function nearestMainStreetWidth(x,z){
+    let best=null, bestD=Infinity;
+    for(const st of MAIN_STREETS){
+        const bb=st.bbox;
+        if(x<bb.minX-30||x>bb.maxX+30||z<bb.minZ-30||z>bb.maxZ+30) continue;
+        const d = distanceToPath(st.path, x, z);
+        if(d<bestD){ bestD=d; best=st; }
+    }
+    return best ? best.width : 7;
+}
+
+function loadChunkTreesAndLights(cx,cz,chunkKey){
+    const group = new THREE.Group();
+    let any=false;
+
+    const signalIdx = signalsByChunk.get(chunkKey);
+    if(signalIdx){
+        for(const si of signalIdx){
+            const [x,z] = OSM_DATA.signals[si];
+            // Смещаем светофор от проезжей части на реальную полуширину
+            // ближайшей главной дороги — раньше было фиксированное 2.2 м,
+            // которого не хватало почти ни для одной реальной улицы шире
+            // переулка, и столб оказывался прямо на асфальте.
+            const clearance = nearestMainStreetWidth(x,z)/2 + 1.8;
+            const off = clearance*0.7071; // диагональный отступ по обеим осям
+            const l1 = createTrafficLightMesh(x-off,z-off, Math.PI*0.75);
+            const l2 = createTrafficLightMesh(x+off,z+off, -Math.PI*0.25);
+            group.add(l1); group.add(l2); any=true;
+            destructibles.push({ mesh:l1, radius:0.5, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+            destructibles.push({ mesh:l2, radius:0.5, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+        }
+    }
+
+    const treeIdx = treesByChunk.get(chunkKey);
+    if(treeIdx){
+        for(const ti of treeIdx){
+            const t = TREE_POINTS[ti];
+            const mesh = createTreeMesh(t.x,t.z);
+            group.add(mesh); any=true;
+            destructibles.push({ mesh, radius:1.0, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+        }
+    }
+
+    return any ? group : null;
 }
 
 /* =========================================================
-   ДЕРЕВЬЯ
+   ЧАНК-ЗАГРУЗЧИКИ: ТАБЛИЧКИ С НАЗВАНИЯМИ УЛИЦ
 ========================================================= */
 
-function createTree(x,z){
-    const group = new THREE.Group();
-    const trunkHeight=2.0+Math.random()*1.2;
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.15,0.22,trunkHeight,6), new THREE.MeshLambertMaterial({ color:0x5b3a22 }));
-    trunk.position.y=trunkHeight/2; group.add(trunk);
-    const foliageColor = new THREE.Color().setHSL(0.33+Math.random()*0.05,0.45,0.28+Math.random()*0.08);
-    const tiers=2+Math.floor(Math.random()*2);
-    for(let t=0;t<tiers;t++){
-        const r=1.5-t*0.35;
-        const foliage = new THREE.Mesh(new THREE.ConeGeometry(r,1.5,7), new THREE.MeshLambertMaterial({ color:foliageColor }));
-        foliage.position.y=trunkHeight+t*1.0+0.8;
-        group.add(foliage);
-    }
-    group.position.set(x, getTerrainY(x,z), z);
-    scene.add(group);
-    destructibles.push({ mesh:group, radius:1.0, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0 });
+function makeSignTexture(text){
+    const canvas = document.createElement('canvas');
+    canvas.width=512; canvas.height=128;
+    const c = canvas.getContext('2d');
+    c.fillStyle='#f4f4ef'; c.fillRect(0,0,512,128);
+    c.strokeStyle='#1f3d24'; c.lineWidth=8; c.strokeRect(5,5,502,118);
+    c.fillStyle='#16281a';
+    let fontSize=42;
+    c.font='bold '+fontSize+'px Arial';
+    while(c.measureText(text).width>470 && fontSize>18){ fontSize-=2; c.font='bold '+fontSize+'px Arial'; }
+    c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(text,256,64);
+    return new THREE.CanvasTexture(canvas);
 }
+const signTextureCache = new Map();
 
-function createScenery(){
-    const MAX_TREES = 420;
-    let n=0;
-    for(const street of STREETS){
-        if(n>=MAX_TREES) break;
-        if(street.cls==='main') continue;
-        const path = street.path;
-        const halfW = street.width/2;
-        for(let s=10; s<path.total-8 && n<MAX_TREES; s+=26+Math.random()*16){
-            const p = samplePath(path,s,false);
-            const rx=-p.tz, rz=p.tx;
-            const side = Math.random()<0.5?-1:1;
-            const tx=p.x+rx*side*(halfW+2.2), tz=p.z+rz*side*(halfW+2.2);
-            if(!withinDistrict(tx,tz,4)) continue;
-            if(circleHitsBuilding({x:tx,z:tz},1.3)) continue;
-            createTree(tx,tz);
-            n++;
+function loadChunkSigns(cx,cz,chunkKey){
+    const idxList = signsByChunk.get(chunkKey);
+    if(!idxList || !idxList.length) return null;
+
+    const group = new THREE.Group();
+    for(const si of idxList){
+        const s = SIGN_POINTS[si];
+        const y = getTerrainY(s.x,s.z);
+
+        // Столб заканчивается РОВНО у нижнего края таблички (иначе верх
+        // столба перекрывал часть букв на табличке снизу)
+        const plateH = 1.0, plateCenterY = 2.55;
+        const poleHeight = plateCenterY - plateH/2; // = 2.05
+        const pole = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.08,0.08,poleHeight,6),
+            new THREE.MeshLambertMaterial({ color:0x3a3a3a })
+        );
+        pole.position.set(s.x, y+poleHeight/2, s.z);
+        group.add(pole);
+
+        let texture = signTextureCache.get(s.text);
+        if(!texture){ texture = makeSignTexture(s.text); signTextureCache.set(s.text,texture); }
+
+        // Табличка читается с ОБЕИХ сторон: два меша "спина к спине",
+        // каждый со своим (НЕ зеркальным) текстом — раньше был один
+        // двусторонний материал, а на его обратной стороне текст
+        // автоматически отражался и читался наоборот. Теперь неважно,
+        // с какой стороны подъехать — объезжать знак не нужно.
+        for(const facing of [0, Math.PI]){
+            const plane = new THREE.Mesh(
+                new THREE.PlaneGeometry(4.0,plateH),
+                new THREE.MeshBasicMaterial({ map:texture })
+            );
+            plane.position.set(s.x, y+plateCenterY, s.z);
+            plane.rotation.y = s.rot + facing;
+            group.add(plane);
         }
     }
-    createTrafficLights();
-    createCrossings();
-    createBuildingPassages();
-    createStreetSigns();
+    return group;
+}
+
+/* =========================================================
+   МЕНЕДЖЕР ЧАНКОВ — загрузка/выгрузка по радиусу вокруг игрока
+========================================================= */
+
+const loadedChunks = new Map(); // key -> THREE.Group
+
+function loadChunk(cx,cz){
+    if(!chunkInRange(cx,cz)) return;
+    const key = chunkKeyOf(cx,cz);
+    if(loadedChunks.has(key)) return;
+
+    const group = new THREE.Group();
+    scene.add(group);
+
+    const parts = [
+        loadChunkBuildings(cx,cz),
+        loadChunkRoads(cx,cz),
+        loadChunkBridgeExtras(cx,cz),
+        loadChunkPassages(cx,cz),
+        loadChunkCrossings(cx,cz),
+        loadChunkTreesAndLights(cx,cz,key),
+        loadChunkSigns(cx,cz,key)
+    ];
+    for(const p of parts) if(p) group.add(p);
+
+    loadedChunks.set(key, group);
+}
+
+function unloadChunk(cx,cz){
+    const key = chunkKeyOf(cx,cz);
+    const group = loadedChunks.get(key);
+    if(!group) return;
+
+    scene.remove(group);
+    group.traverse(obj=>{
+        if(obj.geometry) obj.geometry.dispose();
+        // материалы общие для всех чанков — не удаляем
+    });
+
+    for(let i=destructibles.length-1;i>=0;i--){
+        if(destructibles[i].chunkKey===key) destructibles.splice(i,1);
+    }
+
+    loadedChunks.delete(key);
+}
+
+let chunkUpdateTimer = 0;
+function updateChunkStreaming(dt, force){
+    chunkUpdateTimer -= dt;
+    if(!force && chunkUpdateTimer>0) return;
+    chunkUpdateTimer = 0.35;
+
+    const [pcx,pcz] = chunkOf(playerCar.position.x, playerCar.position.z);
+
+    for(let dx=-LOAD_RADIUS; dx<=LOAD_RADIUS; dx++){
+        for(let dz=-LOAD_RADIUS; dz<=LOAD_RADIUS; dz++){
+            if(dx*dx+dz*dz > LOAD_RADIUS*LOAD_RADIUS+1) continue;
+            loadChunk(pcx+dx, pcz+dz);
+        }
+    }
+    for(const key of [...loadedChunks.keys()]){
+        const [cx,cz] = key.split(',').map(Number);
+        const ddx=cx-pcx, ddz=cz-pcz;
+        if(ddx*ddx+ddz*ddz > UNLOAD_RADIUS*UNLOAD_RADIUS){
+            unloadChunk(cx,cz);
+        }
+    }
 }
 
 /* =========================================================
@@ -969,7 +1472,7 @@ function updateDestructibles(dt){
             d.timer+=dt;
             const t=Math.min(1,d.timer/VANISH_DURATION);
             d.mesh.scale.setScalar(Math.max(0.001,1-t));
-            if(t>=1){ d.state='gone'; scene.remove(d.mesh); }
+            if(t>=1){ d.state='gone'; d.mesh.visible=false; }
         }
     }
 }
@@ -1018,11 +1521,12 @@ function createCar(color){
    ПОИСК БЕЗОПАСНОЙ ТОЧКИ НА ДОРОГЕ
 ========================================================= */
 
-function findClearSpawn(streetList, radius, maxTries){
+function findClearSpawn(streetList, radius, maxTries, boundsMargin){
     for(let attempt=0; attempt<maxTries; attempt++){
         const street = streetList[Math.floor(Math.random()*streetList.length)];
         const s = Math.random()*street.path.total;
         const p = samplePath(street.path, s, false);
+        if(boundsMargin && !withinDistrict(p.x,p.z,boundsMargin)) continue;
         if(circleHitsBuilding({x:p.x,z:p.z}, radius+0.6)) continue;
         return { street, s, p };
     }
@@ -1035,8 +1539,14 @@ function findClearSpawn(streetList, radius, maxTries){
 
 const playerCar = createCar(0x1976d2);
 
-const playerStartStreet = MAIN_STREETS.reduce((best,st)=> !best||st.path.total>best.path.total?st:best, null);
-const playerStartP = samplePath(playerStartStreet.path, playerStartStreet.path.total*0.15, false);
+// Точка старта — гарантированно ХОРОШО внутри границ района (не просто
+// "на длинной улице", которая может тянуться и за пределы официального
+// bbox): иначе первая же синхронная загрузка чанков могла охватить
+// почти пустоту за краем карты.
+const playerSpawn = findClearSpawn(MAIN_STREETS, PLAYER_RADIUS, 400, CHUNK_SIZE*2) ||
+                     findClearSpawn(MAIN_STREETS, PLAYER_RADIUS, 400, 0);
+const playerStartStreet = playerSpawn.street;
+const playerStartP = playerSpawn.p;
 
 const initPlayerX = playerStartP.x, initPlayerZ = playerStartP.z;
 playerCar.position.set(initPlayerX, getRoadY(initPlayerX,initPlayerZ), initPlayerZ);
@@ -1065,7 +1575,7 @@ function placeTrafficCarOnStreet(car, street, s, direction){
 function createTraffic(){
     for(let i=0;i<TRAFFIC_COUNT;i++){
         const car = createCar([0xc62828,0xf9a825,0xeeeeee,0x43a047,0x8e24aa,0xfb8c00][i%6]);
-        const spot = findClearSpawn(DRIVABLE_STREETS, TRAFFIC_RADIUS, 60);
+        const spot = findClearSpawn(DRIVABLE_STREETS, TRAFFIC_RADIUS, 90);
         if(!spot) continue;
         const direction = spot.street.oneWay ? 1 : (Math.random()<0.5?1:-1);
         placeTrafficCarOnStreet(car, spot.street, spot.s, direction);
@@ -1111,70 +1621,106 @@ function updateTraffic(dt){ for(const car of trafficCars) updateTrafficCar(car,d
    POLICE
 ========================================================= */
 
-const policeStartStreet = MAIN_STREETS.reduce((best,st)=> !best||st.path.total>best.path.total?st:best, null);
-const policeStartP = samplePath(policeStartStreet.path, policeStartStreet.path.total*0.85, false);
+function findPoliceStart(){
+    for(let i=0;i<60;i++){
+        const spot = findClearSpawn(MAIN_STREETS, POLICE_RADIUS, 40, CHUNK_SIZE*1.5);
+        if(!spot) continue;
+        const d = carDistanceTo(spot.p.x,spot.p.z, initPlayerX,initPlayerZ);
+        if(d > 250 && d < 650) return spot;
+    }
+    return findClearSpawn(MAIN_STREETS, POLICE_RADIUS, 200, CHUNK_SIZE*1.5) ||
+           findClearSpawn(MAIN_STREETS, POLICE_RADIUS, 200, 0);
+}
+const policeSpawn = findPoliceStart();
+const policeStartStreet = policeSpawn.street;
+const policeStartP = policeSpawn.p;
 
-const policeCar = createCar(0xc62828);
-policeCar.position.set(policeStartP.x, getRoadY(policeStartP.x,policeStartP.z), policeStartP.z);
-let policeSpeed=0;
+// Полиция хранится массивом: за каждый собранный чекпоинт в игру
+// добавляется ещё одна патрульная машина рядом с местом предыдущего
+// чекпоинта — погоня постепенно усложняется.
+const policeCars = [];
 
-const policeLightBar = new THREE.Group();
-const policeLightBase = new THREE.Mesh(new THREE.BoxGeometry(1.8,.18,.45), new THREE.MeshLambertMaterial({ color:0x202020 }));
-policeLightBase.position.y=2.1; policeLightBar.add(policeLightBase);
-const policeRedLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0xff0000 }));
-policeRedLight.position.set(-.48,2.3,0); policeLightBar.add(policeRedLight);
-const policeBlueLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0x222244 }));
-policeBlueLight.position.set(.48,2.3,0); policeLightBar.add(policeBlueLight);
-policeCar.add(policeLightBar);
-const policeRedPoint = new THREE.PointLight(0xff0000,0,30); policeRedPoint.position.set(-.48,2.3,0); policeCar.add(policeRedPoint);
-const policeBluePoint = new THREE.PointLight(0x0066ff,0,30); policeBluePoint.position.set(.48,2.3,0); policeCar.add(policeBluePoint);
+function createPoliceCar(x, z, heading){
+    const car = createCar(0xc62828);
+    car.position.set(x, getRoadY(x,z), z);
+    car.rotation.y = heading!==undefined ? heading : Math.PI;
 
-function updatePoliceTerrain(dt){
-    const sd=2.2, angle=policeCar.rotation.y;
-    const frontX=policeCar.position.x+Math.sin(angle)*sd, frontZ=policeCar.position.z+Math.cos(angle)*sd;
-    const backX=policeCar.position.x-Math.sin(angle)*sd, backZ=policeCar.position.z-Math.cos(angle)*sd;
-    const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
-    const slope=Math.atan2(frontY-backY, sd*2);
-    policeCar.rotation.x = THREE.MathUtils.lerp(policeCar.rotation.x, slope, Math.min(1,8*dt));
-    const sideD=1.8;
-    const leftX=policeCar.position.x+Math.cos(angle)*sideD, leftZ=policeCar.position.z-Math.sin(angle)*sideD;
-    const rightX=policeCar.position.x-Math.cos(angle)*sideD, rightZ=policeCar.position.z+Math.sin(angle)*sideD;
-    const leftY=computeDrivingY(leftX,leftZ,angle), rightY=computeDrivingY(rightX,rightZ,angle);
-    const sideSlope=Math.atan2(rightY-leftY, sideD*2);
-    policeCar.rotation.z = THREE.MathUtils.lerp(policeCar.rotation.z, sideSlope, Math.min(1,8*dt));
-    const targetY = computeDrivingY(policeCar.position.x, policeCar.position.z, angle);
-    policeCar.position.y = THREE.MathUtils.lerp(policeCar.position.y, targetY, Math.min(1,12*dt));
+    const lightBar = new THREE.Group();
+    const lightBase = new THREE.Mesh(new THREE.BoxGeometry(1.8,.18,.45), new THREE.MeshLambertMaterial({ color:0x202020 }));
+    lightBase.position.y=2.1; lightBar.add(lightBase);
+    const redLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0xff0000 }));
+    redLight.position.set(-.48,2.3,0); lightBar.add(redLight);
+    const blueLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0x222244 }));
+    blueLight.position.set(.48,2.3,0); lightBar.add(blueLight);
+    car.add(lightBar);
+    const redPoint = new THREE.PointLight(0xff0000,0,30); redPoint.position.set(-.48,2.3,0); car.add(redPoint);
+    const bluePoint = new THREE.PointLight(0x0066ff,0,30); bluePoint.position.set(.48,2.3,0); car.add(bluePoint);
+
+    const entry = { car, speed:0, redLight, blueLight, redPoint, bluePoint };
+    policeCars.push(entry);
+    return entry;
 }
 
-function updatePolice(dt){
+createPoliceCar(policeStartP.x, policeStartP.z, Math.PI);
+
+function updatePoliceTerrain(p, dt){
+    const car = p.car;
+    const sd=2.2, angle=car.rotation.y;
+    const frontX=car.position.x+Math.sin(angle)*sd, frontZ=car.position.z+Math.cos(angle)*sd;
+    const backX=car.position.x-Math.sin(angle)*sd, backZ=car.position.z-Math.cos(angle)*sd;
+    const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
+    const slope=Math.atan2(frontY-backY, sd*2);
+    car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, slope, Math.min(1,8*dt));
+    const sideD=1.8;
+    const leftX=car.position.x+Math.cos(angle)*sideD, leftZ=car.position.z-Math.sin(angle)*sideD;
+    const rightX=car.position.x-Math.cos(angle)*sideD, rightZ=car.position.z+Math.sin(angle)*sideD;
+    const leftY=computeDrivingY(leftX,leftZ,angle), rightY=computeDrivingY(rightX,rightZ,angle);
+    const sideSlope=Math.atan2(rightY-leftY, sideD*2);
+    car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, sideSlope, Math.min(1,8*dt));
+    const targetY = computeDrivingY(car.position.x, car.position.z, angle);
+    car.position.y = THREE.MathUtils.lerp(car.position.y, targetY, Math.min(1,12*dt));
+}
+
+function updateOnePolice(p, dt){
+    const car = p.car;
     const flashTime=performance.now()/1000;
     const flash=Math.floor(flashTime*6)%2;
-    if(flash){ policeRedLight.material.color.set(0xff0000); policeBlueLight.material.color.set(0x222244); policeRedPoint.intensity=2.5; policeBluePoint.intensity=0; }
-    else{ policeRedLight.material.color.set(0x330000); policeBlueLight.material.color.set(0x0066ff); policeRedPoint.intensity=0; policeBluePoint.intensity=2.5; }
+    if(flash){ p.redLight.material.color.set(0xff0000); p.blueLight.material.color.set(0x222244); p.redPoint.intensity=2.5; p.bluePoint.intensity=0; }
+    else{ p.redLight.material.color.set(0x330000); p.blueLight.material.color.set(0x0066ff); p.redPoint.intensity=0; p.bluePoint.intensity=2.5; }
 
-    const dx=playerCar.position.x-policeCar.position.x, dz=playerCar.position.z-policeCar.position.z;
+    const dx=playerCar.position.x-car.position.x, dz=playerCar.position.z-car.position.z;
     const distance=Math.sqrt(dx*dx+dz*dz);
 
     if(distance<200){
         const targetAngle=Math.atan2(dx,dz);
-        let diff=targetAngle-policeCar.rotation.y;
+        let diff=targetAngle-car.rotation.y;
         while(diff>Math.PI) diff-=Math.PI*2;
         while(diff<-Math.PI) diff+=Math.PI*2;
-        policeCar.rotation.y += diff*Math.min(1,5*dt);
-        policeSpeed = THREE.MathUtils.lerp(policeSpeed,34,2*dt);
-        const move=policeSpeed*dt;
-        const dxMove=Math.sin(policeCar.rotation.y)*move, dzMove=Math.cos(policeCar.rotation.y)*move;
-        if(!moveWithBuildingCollision(policeCar,dxMove,dzMove,POLICE_RADIUS)){
-            const side1=moveWithBuildingCollision(policeCar,-dzMove*.8,dxMove*.8,POLICE_RADIUS);
-            if(!side1) moveWithBuildingCollision(policeCar,dzMove*.8,-dxMove*.8,POLICE_RADIUS);
+        car.rotation.y += diff*Math.min(1,5*dt);
+        p.speed = THREE.MathUtils.lerp(p.speed,34,2*dt);
+        const move=p.speed*dt;
+        const dxMove=Math.sin(car.rotation.y)*move, dzMove=Math.cos(car.rotation.y)*move;
+        if(!moveWithBuildingCollision(car,dxMove,dzMove,POLICE_RADIUS)){
+            const side1=moveWithBuildingCollision(car,-dzMove*.8,dxMove*.8,POLICE_RADIUS);
+            if(!side1) moveWithBuildingCollision(car,dzMove*.8,-dxMove*.8,POLICE_RADIUS);
         }
     }else{
-        policeSpeed=Math.max(0,policeSpeed-20*dt);
+        p.speed=Math.max(0,p.speed-20*dt);
     }
 
-    updatePoliceTerrain(dt);
-    clampAboveTerrain(policeCar, POLICE_RADIUS, 0.05);
-    if(distance<5) gameOver('Полиция поймала тебя!');
+    updatePoliceTerrain(p, dt);
+    clampAboveTerrain(car, POLICE_RADIUS, 0.05);
+    return distance;
+}
+
+function updatePolice(dt){
+    let minDist = Infinity;
+    for(const p of policeCars){
+        const d = updateOnePolice(p, dt);
+        if(d<minDist) minDist=d;
+        if(d<5) gameOver('Полиция поймала тебя!');
+    }
+    return minDist;
 }
 
 /* =========================================================
@@ -1218,13 +1764,32 @@ function activateCheckpoint(){
     checkpoints.forEach((cp,i)=>{ cp.userData.active=(i===currentCheckpoint); cp.visible=(i===currentCheckpoint); });
 }
 
+const MAX_POLICE_CARS = 8;
+
+function spawnPoliceNear(x, z){
+    if(policeCars.length >= MAX_POLICE_CARS) return;
+    let px=x, pz=z;
+    for(let i=0;i<12;i++){
+        const a = Math.random()*Math.PI*2;
+        const r = 8+Math.random()*14;
+        const tx = x+Math.cos(a)*r, tz = z+Math.sin(a)*r;
+        if(!circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)){ px=tx; pz=tz; break; }
+    }
+    createPoliceCar(px, pz, Math.random()*Math.PI*2);
+}
+
 function updateCheckpoint(){
     const cp = checkpoints[currentCheckpoint];
     if(!cp) return;
     const dx=playerCar.position.x-cp.position.x, dz=playerCar.position.z-cp.position.z;
     const distance=Math.sqrt(dx*dx+dz*dz);
     if(distance<CHECKPOINT_TRIGGER_RADIUS){
-        score+=500; currentCheckpoint++;
+        score+=500;
+        // За каждый собранный чекпоинт в погоню добавляется ещё одна
+        // патрульная машина рядом с местом ТОЛЬКО ЧТО собранного
+        // чекпоинта — усложняет игру по мере продвижения.
+        spawnPoliceNear(cp.position.x, cp.position.z);
+        currentCheckpoint++;
         if(currentCheckpoint>=checkpoints.length){ currentCheckpoint=0; lap++; score+=2000; }
         activateCheckpoint();
     }
@@ -1343,16 +1908,33 @@ function updatePlayer(dt){
 }
 
 /* =========================================================
-   SCORE, CAMERA, MINIMAP (с кэшированной статической подложкой —
-   при ~5000 зданий перерисовывать её каждый кадр слишком дорого),
-   HUD, GAME STATE
+   SCORE, CAMERA, MINIMAP, HUD, GAME STATE
 ========================================================= */
 
 let score=0;
 
+// Когда машина стоит и клавиши не нажаты — простое перемещение мыши
+// вращает камеру вокруг машины, не трогая её саму. Удобно, если камера
+// "залипла" в текстуре дома — можно осмотреться и найти дорогу.
+let mouseNX = 0;
+window.addEventListener('mousemove', e=>{
+    mouseNX = (e.clientX/innerWidth)*2 - 1;
+});
+
+let freeLookYaw = 0;
 function updateCamera(dt){
+    const forwardKey = keys.w||keys.W||keys.KeyW||keys.ArrowUp;
+    const reverseKey = keys.s||keys.S||keys.KeyS||keys.ArrowDown;
+    const steerKey = keys.a||keys.A||keys.KeyA||keys.ArrowLeft||keys.d||keys.D||keys.KeyD||keys.ArrowRight;
+    const noInput = !forwardKey && !reverseKey && !steerKey && !joystickActive;
+    const stationary = Math.abs(playerSpeed) < 0.5;
+
+    const targetFreeLook = (stationary && noInput) ? mouseNX*2.6 : 0;
+    freeLookYaw = THREE.MathUtils.lerp(freeLookYaw, targetFreeLook, Math.min(1, 4*dt));
+
+    const camYaw = playerCar.rotation.y + freeLookYaw;
     const offset = new THREE.Vector3(0,8,-15);
-    offset.applyAxisAngle(new THREE.Vector3(0,1,0), playerCar.rotation.y);
+    offset.applyAxisAngle(new THREE.Vector3(0,1,0), camYaw);
     const target = playerCar.position.clone().add(offset);
     camera.position.lerp(target, 1-Math.pow(0.001,dt));
     const lookAt = playerCar.position.clone(); lookAt.y+=1;
@@ -1371,6 +1953,9 @@ function worldToMap(x,z){
     return { x:(x-DIST_MIN_X)*MINIMAP_SCALE+MINIMAP_OFFSET_X, y:(z-DIST_MIN_Z)*MINIMAP_SCALE+MINIMAP_OFFSET_Y };
 }
 
+// Миникарта строится из тех же ГЛОБАЛЬНЫХ данных (STREETS/buildings[]),
+// что не зависят от того, какие чанки сейчас визуально прогружены —
+// на миникарте всегда видна вся территория.
 let minimapStatic = null;
 function buildMinimapStatic(){
     minimapStatic = document.createElement('canvas');
@@ -1417,12 +2002,16 @@ function drawMinimap(){
         ctx.strokeStyle='#00ff66'; ctx.lineWidth=2; ctx.stroke();
     }
 
-    const pm = worldToMap(policeCar.position.x,policeCar.position.z);
-    ctx.beginPath(); ctx.arc(pm.x,pm.y,3.5,0,Math.PI*2); ctx.fillStyle='#ff3030'; ctx.fill();
+    for(const p of policeCars){
+        const pm = worldToMap(p.car.position.x,p.car.position.z);
+        ctx.beginPath(); ctx.arc(pm.x,pm.y,3.5,0,Math.PI*2); ctx.fillStyle='#ff3030'; ctx.fill();
+    }
 
     const pl = worldToMap(playerCar.position.x,playerCar.position.z);
     ctx.save(); ctx.translate(pl.x,pl.y); ctx.rotate(-playerCar.rotation.y);
-    ctx.beginPath(); ctx.moveTo(0,-7); ctx.lineTo(4.5,5); ctx.lineTo(0,3); ctx.lineTo(-4.5,5); ctx.closePath();
+    // Наконечник должен смотреть в сторону мира +Z при rotation.y=0 —
+    // раньше стрелка была развёрнута на 180° (указывала назад по ходу).
+    ctx.beginPath(); ctx.moveTo(0,7); ctx.lineTo(4.5,-5); ctx.lineTo(0,-3); ctx.lineTo(-4.5,-5); ctx.closePath();
     ctx.fillStyle='#42a5ff'; ctx.fill(); ctx.restore();
 }
 
@@ -1432,7 +2021,11 @@ function updateHUD(){
     document.getElementById('score').textContent = score;
     document.getElementById('checkpoint').textContent = `${currentCheckpoint+1} / ${checkpoints.length}`;
     document.getElementById('lap').textContent = lap;
-    const dist = carDistanceTo(playerCar.position.x,playerCar.position.z, policeCar.position.x,policeCar.position.z);
+    let dist = Infinity;
+    for(const p of policeCars){
+        const d = carDistanceTo(playerCar.position.x,playerCar.position.z, p.car.position.x,p.car.position.z);
+        if(d<dist) dist=d;
+    }
     document.getElementById('police').textContent = dist<80 ? Math.round(dist)+' м' : 'далеко';
 }
 
@@ -1451,14 +2044,21 @@ function restartGame(){
     playerCar.rotation.y = Math.atan2(playerStartP.tx, playerStartP.tz);
     playerSpeed=0; steering=0;
 
-    policeCar.position.set(policeStartP.x, getRoadY(policeStartP.x,policeStartP.z), policeStartP.z);
-    policeCar.rotation.y = Math.PI; policeSpeed=0;
+    // убираем всех "лишних" полицейских, добавленных за чекпоинты,
+    // оставляем только первую машину и возвращаем её на старт
+    for(let i=policeCars.length-1;i>0;i--){
+        scene.remove(policeCars[i].car);
+        policeCars.pop();
+    }
+    const p0 = policeCars[0];
+    p0.car.position.set(policeStartP.x, getRoadY(policeStartP.x,policeStartP.z), policeStartP.z);
+    p0.car.rotation.y = Math.PI; p0.speed=0;
 
     currentCheckpoint=0; lap=1; score=0;
     activateCheckpoint();
 
     for(const car of trafficCars){
-        const spot = findClearSpawn(DRIVABLE_STREETS, TRAFFIC_RADIUS, 60);
+        const spot = findClearSpawn(DRIVABLE_STREETS, TRAFFIC_RADIUS, 90);
         if(!spot) continue;
         const direction = spot.street.oneWay ? 1 : (Math.random()<0.5?1:-1);
         placeTrafficCarOnStreet(car, spot.street, spot.s, direction);
@@ -1467,6 +2067,8 @@ function restartGame(){
     gameEnded=false; paused=false;
     document.getElementById('message').style.display='none';
     document.getElementById('pause').textContent='Ⅱ';
+
+    updateChunkStreaming(0, true);
 }
 
 document.getElementById('pause').addEventListener('click',()=>{
@@ -1486,20 +2088,68 @@ window.addEventListener('resize',()=>{
    INIT & LOOP
 ========================================================= */
 
-createBuildings();
-createWorld();
-createScenery();
+updateChunkStreaming(0, true); // прогружаем чанки вокруг стартовой точки СРАЗУ, до первого кадра
 createTraffic();
 createCheckpoints();
 buildMinimapStatic();
 
 let lastTime = performance.now();
+/* =========================================================
+   DEBUG MODE — клавиша I: панель с ID/адресом/chunk ближайшего
+   здания, числом загруженных чанков, трафиком, FPS
+========================================================= */
+
+let debugMode = false, debugPanel = null;
+function ensureDebugPanel(){
+    if(debugPanel) return debugPanel;
+    debugPanel = document.createElement('div');
+    debugPanel.style.cssText = 'position:fixed;left:8px;bottom:8px;background:rgba(0,0,0,.78);'+
+        'color:#8fef9a;font:12px/1.5 monospace;padding:8px 11px;border-radius:6px;z-index:9999;'+
+        'white-space:pre;pointer-events:none;display:none;max-width:340px;';
+    document.body.appendChild(debugPanel);
+    return debugPanel;
+}
+window.addEventListener('keydown', e=>{
+    if(e.key==='i' || e.key==='I'){
+        debugMode = !debugMode;
+        const p = ensureDebugPanel();
+        p.style.display = debugMode ? 'block' : 'none';
+    }
+});
+
+let fpsSmoothed = 60;
+function updateDebugPanel(dt){
+    fpsSmoothed = fpsSmoothed*0.9 + (dt>0 ? (1/dt) : fpsSmoothed)*0.1;
+    if(!debugMode || !debugPanel) return;
+
+    const [pcx,pcz] = chunkOf(playerCar.position.x, playerCar.position.z);
+    let line2 = 'ближайшее здание: —';
+    const cand = queryGrid(playerCar.position.x, playerCar.position.z, 25);
+    let bestD=Infinity, bestBi=null;
+    for(const idx of cand){
+        const d = distPointToPolygon(playerCar.position.x, playerCar.position.z, buildings[idx].polygon);
+        if(d<bestD){ bestD=d; bestBi=idx; }
+    }
+    if(bestBi!==null){
+        const b = OSM_DATA.buildings[bestBi];
+        const addr = b.street ? (b.street+', '+(b.addr||'?')) : (b.addr ? '№'+b.addr : 'адрес неизв.');
+        line2 = `${b.id}  ${addr}\n` +
+                `${b.h}м / ${b.lvl||'?'} эт.  тип:${b.kind||'-'}  conf:${b.conf!==undefined?b.conf:'-'}`;
+    }
+
+    debugPanel.textContent =
+        `chunk ${pcx}:${pcz}   загружено чанков: ${loadedChunks.size}\n` +
+        line2 + '\n' +
+        `трафик: ${trafficCars.length}   FPS: ${Math.round(fpsSmoothed)}`;
+}
+
 function animate(now){
     requestAnimationFrame(animate);
     let dt=(now-lastTime)/1000; lastTime=now; dt=Math.min(dt,0.05);
 
     if(!paused && !gameEnded){
         updatePlayer(dt);
+        updateChunkStreaming(dt, false);
         updateTraffic(dt);
         updatePolice(dt);
         updateCheckpoint();
@@ -1510,6 +2160,7 @@ function animate(now){
 
     updateCamera(dt);
     updateHUD();
+    updateDebugPanel(dt);
     drawMinimap();
     renderer.render(scene,camera);
 }

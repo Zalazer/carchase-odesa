@@ -1,9 +1,10 @@
 {
-  "source": "index-odesa-full-2.html",
+  "source": "index-odesa-full-6.html",
   "files": [
     "src/game.js"
   ],
   "data": {
-    "osm_data": "data/osm_data.js"
+    "osm_data": "data/osm_data.js",
+    "elev_data": "data/elev_data.js"
   }
 }
