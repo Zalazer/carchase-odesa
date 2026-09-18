@@ -60,14 +60,14 @@
 const DIST_MIN_X = OSM_DATA.bounds.minX, DIST_MAX_X = OSM_DATA.bounds.maxX;
 const DIST_MIN_Z = OSM_DATA.bounds.minZ, DIST_MAX_Z = OSM_DATA.bounds.maxZ;
 
-const TRAFFIC_COUNT = 90;
+const TRAFFIC_COUNT = 130;
 const CHECKPOINT_COUNT = 12;
 
-const CAR_SCALE = 0.76;
-const PLAYER_RADIUS = 2.6;
-const TRAFFIC_RADIUS = 2.25;
-const POLICE_RADIUS = 2.4;
-const BODY_RADIUS = 1.5;
+const CAR_SCALE = 0.51;
+const PLAYER_RADIUS = 1.75;
+const TRAFFIC_RADIUS = 1.5;
+const POLICE_RADIUS = 1.6;
+const BODY_RADIUS = 0.9;
 // Радиус кузова для столкновений со зданиями: меньше игрового радиуса,
 // иначе в старых узких переулках (зазор 3–4м между фасадами, напр.
 // Батарейный провулок) вообще нельзя проехать. На сбивание деревьев,
@@ -347,7 +347,7 @@ function createMeshMerger(material, useColors){
             geometry.setIndex(indices);
             geometry.computeVertexNormals();
             const mesh = new THREE.Mesh(geometry, material);
-            mesh.frustumCulled = false;
+            mesh.frustumCulled = true;
             return mesh;
         }
     };
@@ -1106,7 +1106,7 @@ const interByChunk = new Map();
         if(found){
             found.x=(found.x+r.x)/2; found.z=(found.z+r.z)/2; found.n++;
         }else{
-            if(INTERSECTIONS.length>=500) continue;
+            if(INTERSECTIONS.length>=2500) continue;
             INTERSECTIONS.push({x:r.x,z:r.z,dx1:r.dx1,dz1:r.dz1,dx2:r.dx2,dz2:r.dz2,w1:r.w1,w2:r.w2,n:1});
         }
     }
@@ -1146,8 +1146,12 @@ function registerTreePoint(x,z){
     arr.push(i);
 }
 (function computeTreePoints(){
-    const MAX_TREES = 1700;
-    for(const street of STREETS){
+    const MAX_TREES = 2600;
+    // Порядок вперемешку (шаг простым числом по индексу), чтобы кап
+    // распределялся по ВСЕМУ городу, а не забивался первыми улицами центра.
+    const nSt = STREETS.length;
+    for(let k=0;k<nSt;k++){
+        const street = STREETS[(k*7919)%nSt];
         if(TREE_POINTS.length>=MAX_TREES) break;
         const isMain = (street.cls==='main');
         const path = street.path;
@@ -1177,6 +1181,15 @@ function registerTreePoint(x,z){
     for(let i=0;i<TREE_POINTS.length;i++){
         const [gx,gz] = chunkOf(TREE_POINTS[i].x, TREE_POINTS[i].z);
         bucketPush(treesByChunk, chunkKeyOf(gx,gz), i);
+    }
+    // Ровная плотность по карте и предсказуемый FPS: не больше 48
+    // уличных деревьев на чанк (придомовые/у арок режутся отдельно).
+    for(const arr of treesByChunk.values()){
+        if(arr.length>48){
+            const step=arr.length/48, kept=[];
+            for(let k=0;k<48;k++) kept.push(arr[Math.floor(k*step)]);
+            arr.length=0; for(const v of kept) arr.push(v);
+        }
     }
 })();
 
@@ -1820,14 +1833,29 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
     }
 }
 
+// Точка внутри полотна main/service (мосты не в счёт). Тротуары и края
+// пешеходных не должны лежать на чужой проезжей части: иначе ветка
+// визуально тянется с оси главной дороги.
+function insideAnyRoad(x,z,exclude){
+    for(const st of STREETS){
+        if(st===exclude||st.bridge) continue;
+        if(st.cls!=='main'&&st.cls!=='service') continue;
+        const bb = st.bbox;
+        if(x<bb.minX||x>bb.maxX||z<bb.minZ||z>bb.maxZ) continue;
+        const effW = Math.max(st.width, st.cls==='main'?6:5);
+        if(distanceToPath(st.path,x,z) < effW/2-0.1) return true;
+    }
+    return false;
+}
 function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW){
     if(street.cls!=='main' && street.cls!=='service') return;
-    if(street.bridge) return;
     const path = street.path;
     if(path.total<0.3) return;
     const effW = Math.max(street.width, street.cls==='main'?6:5);
     const swW = (forceW!==undefined)?forceW:(street.cls==='main'?2.2:1.6);
     const gap = 0.25;
+    // Тротуары моста (пролёт над дорогами) не режем; обычные — режем.
+    const doClipSw = !street.bridge;
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
     for(const side of [-1,1]){
@@ -1845,7 +1873,7 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW)
             const cur={p,ax,ay,az,bx,by,bz};
             if(prev){
                 const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
-                if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1){
+                if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(doClipSw && insideAnyRoad(midX,midZ,street))){
                     const verts=[prev.ax,prev.ay,prev.az, prev.bx,prev.by,prev.bz, cur.ax,cur.ay,cur.az, cur.bx,cur.by,cur.bz];
                     merger.add(verts,[0,1,2,1,3,2],[1,1,1]);
                 }
@@ -1875,7 +1903,7 @@ function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
         const cur = {p, rx, rz};
         if(prev){
             const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
-            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1){
+            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !insideAnyRoad(midX,midZ,street)){
                 for(const side of [-1,1]){
                     for(let k=0;k<strips;k++){
                         const t=(k+0.5)/strips;
@@ -2187,6 +2215,14 @@ function loadChunkCrossings(cx,cz){
     if(idxList){
     for(const ci of idxList){
         const c = OSM_DATA.crossings[ci];
+        // Дубль зебры: рядом с вычисленным перекрёстком свою не рисуем —
+        // там уже есть авто-переход по углам.
+        let dup=false;
+        for(const it of INTERSECTIONS){
+            if(Math.abs(it.x-c.x)>8||Math.abs(it.z-c.z)>8) continue;
+            if(Math.hypot(it.x-c.x,it.z-c.z)<7){ dup=true; break; }
+        }
+        if(dup) continue;
         let tx,tz,width;
         if(c.t){
             tx=c.t[0]; tz=c.t[1]; width=c.w;
@@ -2281,9 +2317,91 @@ function nearestMainStreetWidth(x,z){
     return best ? best.width : 7;
 }
 
+/* ---- инстансинг декораций: деревья и светофоры чанка — по 5 InstancedMesh
+   вместо 5N отдельных мешей. Падение/сбивание работает через матрицы. ---- */
+const trunkGeoUnit = new THREE.CylinderGeometry(0.18,0.26,1,6);
+trunkGeoUnit.translate(0,0.5,0); trunkGeoUnit.userData.shared=true;
+const crownGeoUnit = new THREE.SphereGeometry(1,8,6);
+crownGeoUnit.userData.shared=true;
+const trunkMatShared = new THREE.MeshLambertMaterial({ color:0x4a3220 });
+const crownMatShared = new THREE.MeshLambertMaterial({ color:0xffffff });
+const poleGeoUnit = new THREE.CylinderGeometry(0.11,0.14,1,8);
+poleGeoUnit.translate(0,0.5,0); poleGeoUnit.userData.shared=true;
+const headGeoUnit = new THREE.BoxGeometry(0.55,1.5,0.5);
+headGeoUnit.userData.shared=true;
+const lampGeoUnit = new THREE.CircleGeometry(0.17,10);
+lampGeoUnit.userData.shared=true;
+const poleMatShared = new THREE.MeshLambertMaterial({ color:0x3a3d40 });
+const headMatShared = new THREE.MeshLambertMaterial({ color:0x1c1e20 });
+const lampMatShared = new THREE.MeshBasicMaterial({ color:0xffffff });
+const _imM = new THREE.Matrix4();
+const _imP = new THREE.Vector3(), _imQ = new THREE.Quaternion(), _imS = new THREE.Vector3();
+const _imE = new THREE.Euler();
+const _fT = new THREE.Matrix4(), _fR = new THREE.Matrix4(), _fS = new THREE.Matrix4();
+const _fB = new THREE.Matrix4(), _fTop = new THREE.Matrix4(), _fQ = new THREE.Quaternion();
+function treeParams(x,z){
+    const trunkHeight=2.6+Math.random()*1.1;
+    const mainR=1.9+Math.random()*0.4;
+    const crownY=trunkHeight+1.5;
+    const fol=new THREE.Color().setHSL(0.30+Math.random()*0.04,0.42,0.30+Math.random()*0.07);
+    const lobes=[];
+    for(let i=0;i<3;i++){
+        const a=(i/3)*Math.PI*2+Math.random()*0.6;
+        const r=mainR*0.62;
+        lobes.push({dx:Math.cos(a)*r*0.7,dy:crownY+0.3+Math.random()*0.3,dz:Math.sin(a)*r*0.7,s:mainR*0.62});
+    }
+    return {x,z,y:getTerrainY(x,z),trunkHeight,mainR,crownY,fol,lobes};
+}
+function treeBaseMatrices(tp){
+    const out=[];
+    _imP.set(tp.x,tp.y,tp.z); _imQ.identity(); _imS.set(1,tp.trunkHeight,1);
+    out.push(new THREE.Matrix4().compose(_imP,_imQ,_imS));
+    _imP.set(tp.x,tp.y+tp.crownY,tp.z); _imS.set(tp.mainR,tp.mainR*0.72,tp.mainR);
+    out.push(new THREE.Matrix4().compose(_imP,_imQ,_imS));
+    for(const lb of tp.lobes){
+        _imP.set(tp.x+lb.dx,tp.y+lb.dy,tp.z+lb.dz); _imS.set(lb.s,lb.s*0.68,lb.s);
+        out.push(new THREE.Matrix4().compose(_imP,_imQ,_imS));
+    }
+    return out;
+}
+function lightBaseMatrices(lp){
+    const out=[];
+    _imP.set(lp.x,lp.y,lp.z); _imQ.identity(); _imS.set(1,5.6,1);
+    out.push(new THREE.Matrix4().compose(_imP,_imQ,_imS));
+    _imE.set(0,lp.facing,0); _imQ.setFromEuler(_imE);
+    _imP.set(lp.x,lp.y+6.15,lp.z); _imS.set(1,1,1);
+    out.push(new THREE.Matrix4().compose(_imP,_imQ,_imS));
+    const cols=[0xff2b2b,0xffd23f,0x2bff6a];
+    for(let i=0;i<3;i++){
+        _imP.set(0,6.65-i*0.5,0.26).applyEuler(_imE); _imP.x+=lp.x; _imP.y+=lp.y; _imP.z+=lp.z;
+        _imS.set(1,1,1);
+        out.push({m:new THREE.Matrix4().compose(_imP,_imQ,_imS),c:cols[i]});
+    }
+    return out;
+}
+function applyInstanceTransform(d,quat,scale){
+    _fT.makeTranslation(d.x,d.y,d.z);
+    _fR.makeRotationFromQuaternion(quat);
+    _fS.makeScale(scale,scale,scale);
+    _fB.makeTranslation(-d.x,-d.y,-d.z);
+    _fTop.copy(_fT).multiply(_fR).multiply(_fS).multiply(_fB);
+    if(d.kind==='tree'){
+        const bm=treeBaseMatrices(d.tp);
+        d.ims.trunk.setMatrixAt(d.iid,new THREE.Matrix4().copy(_fTop).multiply(bm[0]));
+        for(let k=0;k<4;k++) d.ims.crown.setMatrixAt(d.iid*4+k,new THREE.Matrix4().copy(_fTop).multiply(bm[1+k]));
+        d.ims.trunk.instanceMatrix.needsUpdate=true; d.ims.crown.instanceMatrix.needsUpdate=true;
+    }else{
+        const bm=lightBaseMatrices(d.lp);
+        d.ims.pole.setMatrixAt(d.iid,new THREE.Matrix4().copy(_fTop).multiply(bm[0]));
+        d.ims.head.setMatrixAt(d.iid,new THREE.Matrix4().copy(_fTop).multiply(bm[1]));
+        for(let k=0;k<3;k++) d.ims.lamp.setMatrixAt(d.iid*3+k,new THREE.Matrix4().copy(_fTop).multiply(bm[2+k].m));
+        d.ims.pole.instanceMatrix.needsUpdate=true; d.ims.head.instanceMatrix.needsUpdate=true; d.ims.lamp.instanceMatrix.needsUpdate=true;
+    }
+}
 function loadChunkTreesAndLights(cx,cz,chunkKey){
     const group = new THREE.Group();
     let any=false;
+    const treeList=[], lightList=[];
     const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
     const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
 
@@ -2314,9 +2432,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
                 if(archFloorAt(ccx,ccz)!==null) continue;
                 if(tooCloseToAnyStreet(ccx,ccz,0.7,null)) continue;
                 const facing=Math.atan2(it.x-ccx,it.z-ccz);
-                const lm=createTrafficLightMesh(ccx,ccz,facing);
-                group.add(lm); any=true;
-                destructibles.push({ mesh:lm, radius:0.5, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+                lightList.push({x:ccx,z:ccz,y:getTerrainY(ccx,ccz),facing});
             }
         }
     }
@@ -2352,9 +2468,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             }
             for(const cl of placed){
                 const facing=Math.atan2(x-cl[0],z-cl[1]);
-                const lm=createTrafficLightMesh(cl[0],cl[1],facing);
-                group.add(lm); any=true;
-                destructibles.push({ mesh:lm, radius:0.5, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+                lightList.push({x:cl[0],z:cl[1],y:getTerrainY(cl[0],cl[1]),facing});
             }
         }
     }
@@ -2367,9 +2481,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             // оказаться на полотне НИКАКОЙ дороги (включая пересекающую).
             if(tooCloseToAnyStreet(t.x,t.z,1.2,null)) continue;
             if(circleHitsBuilding({x:t.x,z:t.z},1.0)) continue;
-            const mesh = createTreeMesh(t.x,t.z);
-            group.add(mesh); any=true;
-            destructibles.push({ mesh, radius:1.0, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+            treeList.push(treeParams(t.x,t.z));
         }
     }
 
@@ -2388,9 +2500,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             if(nearTreePoint(tx,tz,7)) return;
             for(const q of placedHere){ if(Math.hypot(q[0]-tx,q[1]-tz)<6) return; }
             placedHere.push([tx,tz]);
-            const mesh=createTreeMesh(tx,tz);
-            group.add(mesh); any=true;
-            destructibles.push({ mesh, radius:1.0, state:'standing', fallAngle:0, fallAxis:new THREE.Vector3(1,0,0), timer:0, chunkKey });
+            treeList.push(treeParams(tx,tz));
         }
         for(const bi of bIdx){
             const a=archData.get(bi);
@@ -2448,7 +2558,109 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
         }
     })();
 
+    if(treeList.length){
+        const trunkIM=new THREE.InstancedMesh(trunkGeoUnit,trunkMatShared,treeList.length);
+        const crownIM=new THREE.InstancedMesh(crownGeoUnit,crownMatShared,treeList.length*4);
+        trunkIM.frustumCulled=false; crownIM.frustumCulled=false;
+        treeList.forEach((tp,idx)=>{
+            const bm=treeBaseMatrices(tp);
+            trunkIM.setMatrixAt(idx,bm[0]);
+            for(let k=0;k<4;k++){ crownIM.setMatrixAt(idx*4+k,bm[1+k]); crownIM.setColorAt(idx*4+k,tp.fol); }
+            destructibles.push({kind:'tree',x:tp.x,z:tp.z,y:tp.y,radius:1.0,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey,ims:{trunk:trunkIM,crown:crownIM},iid:idx,tp});
+        });
+        trunkIM.instanceMatrix.needsUpdate=true; crownIM.instanceMatrix.needsUpdate=true;
+        if(crownIM.instanceColor) crownIM.instanceColor.needsUpdate=true;
+        group.add(trunkIM); group.add(crownIM); any=true;
+    }
+    if(lightList.length){
+        const nL=lightList.length;
+        const poleIM=new THREE.InstancedMesh(poleGeoUnit,poleMatShared,nL);
+        const headIM=new THREE.InstancedMesh(headGeoUnit,headMatShared,nL);
+        const lampIM=new THREE.InstancedMesh(lampGeoUnit,lampMatShared,nL*3);
+        poleIM.frustumCulled=false; headIM.frustumCulled=false; lampIM.frustumCulled=false;
+        lightList.forEach((lp,idx)=>{
+            const bm=lightBaseMatrices(lp);
+            poleIM.setMatrixAt(idx,bm[0]);
+            headIM.setMatrixAt(idx,bm[1]);
+            for(let k=0;k<3;k++){ lampIM.setMatrixAt(idx*3+k,bm[2+k].m); lampIM.setColorAt(idx*3+k,new THREE.Color(bm[2+k].c)); }
+            destructibles.push({kind:'light',x:lp.x,z:lp.z,y:lp.y,radius:0.5,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey,ims:{pole:poleIM,head:headIM,lamp:lampIM},iid:idx,lp});
+        });
+        poleIM.instanceMatrix.needsUpdate=true; headIM.instanceMatrix.needsUpdate=true; lampIM.instanceMatrix.needsUpdate=true;
+        if(lampIM.instanceColor) lampIM.instanceColor.needsUpdate=true;
+        group.add(poleIM); group.add(headIM); group.add(lampIM); any=true;
+    }
+
     return any ? group : null;
+}
+
+/* ---- припаркованные авто: 3 InstancedMesh на чанк + статичные коллайдеры ---- */
+const parkedByChunk = new Map();
+const PARKED_COLORS = [0xb8392e,0x2e5fa3,0xd8d8d8,0x232323,0x8a8d90,0x2e7d4f,0xc7a437,0x6a3fa0,0x7a2e5f];
+const parkedBodyGeo = new THREE.BoxGeometry(1.68,0.62,2.96);
+parkedBodyGeo.translate(0,0.62,0); parkedBodyGeo.userData.shared=true;
+const parkedCabinGeo = new THREE.BoxGeometry(1.28,0.5,1.5);
+parkedCabinGeo.translate(0,1.18,-0.18); parkedCabinGeo.userData.shared=true;
+const parkedWheelGeo = new THREE.CylinderGeometry(0.28,0.28,0.2,10);
+parkedWheelGeo.rotateZ(Math.PI/2); parkedWheelGeo.userData.shared=true;
+const parkedBodyMat = new THREE.MeshLambertMaterial({ color:0xffffff });
+const parkedDarkMat = new THREE.MeshLambertMaterial({ color:0x181c20 });
+const _pkP = new THREE.Vector3(), _pkQ = new THREE.Quaternion(), _pkS = new THREE.Vector3(1,1,1), _pkE = new THREE.Euler();
+function loadChunkParked(cx,cz,chunkKey){
+    const group = new THREE.Group();
+    const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
+    const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
+    const spots=[];
+    for(const st of STREETS){
+        if(st.cls!=='main'&&st.cls!=='service') continue;
+        if(st.bridge) continue;
+        const bb=st.bbox;
+        if(bb.maxX<x0-40||bb.minX>x1+40||bb.maxZ<z0-40||bb.minZ>z1+40) continue;
+        const halfW=Math.max(st.width,st.cls==='main'?6:5)/2;
+        const n=Math.max(1,Math.floor(st.path.total/17));
+        for(let k=0;k<=n;k++){
+            const s=(k+0.5)*st.path.total/Math.max(1,n);
+            const p=samplePath(st.path,s,false);
+            if(p.x<x0||p.x>=x1||p.z<z0||p.z>=z1) continue;
+            const side=(k%2===0)?1:-1;
+            const px=p.x+(-p.tz)*side*(halfW+1.7), pz=p.z+p.tx*side*(halfW+1.7);
+            if(circleHitsBuilding({x:px,z:pz},2.2)) continue;
+            if(archFloorAt(px,pz)!==null) continue;
+            let bad=false;
+            for(const it of INTERSECTIONS){
+                if(Math.abs(it.x-px)>10||Math.abs(it.z-pz)>10) continue;
+                if(Math.hypot(it.x-px,it.z-pz)<9){bad=true;break;}
+            }
+            if(bad) continue;
+            spots.push({x:px,z:pz,y:getTerrainY(px,pz)+0.06,facing:Math.atan2(p.tx,p.tz)+(side<0?Math.PI:0)});
+            if(spots.length>=22) break;
+        }
+        if(spots.length>=22) break;
+    }
+    if(!spots.length) return null;
+    const nS=spots.length;
+    const bodyIM=new THREE.InstancedMesh(parkedBodyGeo,parkedBodyMat,nS);
+    const cabinIM=new THREE.InstancedMesh(parkedCabinGeo,parkedDarkMat,nS);
+    const wheelIM=new THREE.InstancedMesh(parkedWheelGeo,parkedDarkMat,nS*4);
+    bodyIM.frustumCulled=false; cabinIM.frustumCulled=false; wheelIM.frustumCulled=false;
+    const offs=[[-0.86,0.28,-1.0],[0.86,0.28,-1.0],[-0.86,0.28,1.0],[0.86,0.28,1.0]];
+    const ncol=PARKED_COLORS.length;
+    spots.forEach((sp,idx)=>{
+        _pkE.set(0,sp.facing,0); _pkQ.setFromEuler(_pkE);
+        _pkP.set(sp.x,sp.y,sp.z); _pkS.set(1,1,1);
+        const base=new THREE.Matrix4().compose(_pkP,_pkQ,_pkS);
+        bodyIM.setMatrixAt(idx,base);
+        bodyIM.setColorAt(idx,new THREE.Color(PARKED_COLORS[(((idx*7+cx*3+cz)%ncol)+ncol)%ncol]));
+        cabinIM.setMatrixAt(idx,base);
+        offs.forEach((o,wi)=>{
+            _pkP.set(o[0],o[1],o[2]).applyEuler(_pkE); _pkP.x+=sp.x; _pkP.y+=sp.y; _pkP.z+=sp.z;
+            wheelIM.setMatrixAt(idx*4+wi,new THREE.Matrix4().compose(_pkP,_pkQ,_pkS));
+        });
+    });
+    bodyIM.instanceMatrix.needsUpdate=true; cabinIM.instanceMatrix.needsUpdate=true; wheelIM.instanceMatrix.needsUpdate=true;
+    if(bodyIM.instanceColor) bodyIM.instanceColor.needsUpdate=true;
+    group.add(bodyIM); group.add(cabinIM); group.add(wheelIM);
+    parkedByChunk.set(chunkKey,spots.map(s=>({x:s.x,z:s.z})));
+    return group;
 }
 
 /* =========================================================
@@ -2540,7 +2752,8 @@ function loadChunk(cx,cz){
         loadChunkPassages(cx,cz),
         loadChunkCrossings(cx,cz),
         loadChunkTreesAndLights(cx,cz,key),
-        loadChunkSigns(cx,cz,key)
+        loadChunkSigns(cx,cz,key),
+        loadChunkParked(cx,cz,key)
     ];
     for(const p of parts) if(p) group.add(p);
 
@@ -2554,13 +2767,15 @@ function unloadChunk(cx,cz){
 
     scene.remove(group);
     group.traverse(obj=>{
-        if(obj.geometry) obj.geometry.dispose();
+        if(obj.geometry && !obj.geometry.userData.shared) obj.geometry.dispose();
+        if(obj.isInstancedMesh && obj.dispose) obj.dispose();
         // материалы общие для всех чанков — не удаляем
     });
 
     for(let i=destructibles.length-1;i>=0;i--){
         if(destructibles[i].chunkKey===key) destructibles.splice(i,1);
     }
+    parkedByChunk.delete(key);
 
     loadedChunks.delete(key);
 }
@@ -2598,7 +2813,8 @@ function updateDestructibles(dt){
     for(const d of destructibles){
         if(d.state==='gone') continue;
         if(d.state==='standing'){
-            const dx=playerCar.position.x-d.mesh.position.x, dz=playerCar.position.z-d.mesh.position.z;
+            const _px=(d.mesh?d.mesh.position.x:d.x), _pz=(d.mesh?d.mesh.position.z:d.z);
+            const dx=playerCar.position.x-_px, dz=playerCar.position.z-_pz;
             const dist=Math.sqrt(dx*dx+dz*dz);
             if(dist<d.radius+PLAYER_RADIUS){
                 d.state='falling'; d.timer=0;
@@ -2613,7 +2829,8 @@ function updateDestructibles(dt){
             d.timer+=dt;
             const t=Math.min(1,d.timer/FALL_DURATION);
             d.fallAngle=t*t*(3-2*t)*(Math.PI/2*1.05);
-            d.mesh.quaternion.setFromAxisAngle(d.fallAxis, d.fallAngle);
+            if(d.mesh) d.mesh.quaternion.setFromAxisAngle(d.fallAxis, d.fallAngle);
+            else { _fQ.setFromAxisAngle(d.fallAxis,d.fallAngle); applyInstanceTransform(d,_fQ,1); }
             if(t>=1){ d.state='fallen'; d.timer=0; }
         }else if(d.state==='fallen'){
             d.timer+=dt;
@@ -2621,8 +2838,9 @@ function updateDestructibles(dt){
         }else if(d.state==='vanishing'){
             d.timer+=dt;
             const t=Math.min(1,d.timer/VANISH_DURATION);
-            d.mesh.scale.setScalar(Math.max(0.001,1-t));
-            if(t>=1){ d.state='gone'; d.mesh.visible=false; }
+            if(d.mesh) d.mesh.scale.setScalar(Math.max(0.001,1-t));
+            else { _fQ.setFromAxisAngle(d.fallAxis,d.fallAngle); applyInstanceTransform(d,_fQ,Math.max(0.001,1-t)); }
+            if(t>=1){ d.state='gone'; if(d.mesh) d.mesh.visible=false; }
         }
     }
 }
@@ -3090,6 +3308,23 @@ function updatePlayer(dt){
         playerSpeed*=0.15;
         if(buildingCollisionCooldown<=0){ score=Math.max(0,score-200); buildingCollisionCooldown=1.0; }
     }
+    // Припаркованные авто — твёрдые для игрока (боты едут по осевым и их не задевают)
+    (function(){
+        const px=playerCar.position.x, pz=playerCar.position.z;
+        const pc=chunkOf(px,pz);
+        for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+            const arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
+            if(!arr) continue;
+            for(const c of arr){
+                const ddx=px-c.x, ddz=pz-c.z, rr=2.05, q=ddx*ddx+ddz*ddz;
+                if(q<rr*rr&&q>1e-6){
+                    const dd=Math.sqrt(q);
+                    playerCar.position.x=c.x+ddx/dd*rr;
+                    playerCar.position.z=c.z+dz/dd*rr;
+                }
+            }
+        }
+    })();
 
     playerCar.position.x = THREE.MathUtils.clamp(playerCar.position.x, DIST_MIN_X+3, DIST_MAX_X-3);
     playerCar.position.z = THREE.MathUtils.clamp(playerCar.position.z, DIST_MIN_Z+3, DIST_MAX_Z-3);
