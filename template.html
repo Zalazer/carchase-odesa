@@ -1,10 +1,10 @@
 ﻿<!DOCTYPE html>
-<html lang="ru">
+<html lang="uk">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport"
       content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>City Chase 3D — Одесса, вода и усиленная погоня (OSM + COP30)</title>
+<title>City Chase 3D — Одеса, вода и усиленная погоня (OSM + COP30)</title>
 
 <style>
 *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -98,15 +98,16 @@ canvas{ display:block; }
 <div id="ui">
 
     <div id="hud">
-        Скорость: <b id="speed">0</b> км/ч<br>
+        Швидкість: <b id="speed">0</b> км/год<br>
         Очки: <b id="score">0</b><br>
-        Чекпоинт: <b id="checkpoint">1 / 10</b><br>
-        Круг: <b id="lap">1</b><br>
-        Полиция: <b id="police">—</b>
+        Чекпоїнт: <b id="checkpoint">1 / 10</b><br>
+        Коло: <b id="lap">1</b><br>
+        Поліція: <b id="police">—</b>
     </div>
 
     <div id="target"></div>
     <div id="subtarget"></div>
+<div id="surface" style="position:fixed;top:84px;left:50%;transform:translateX(-50%);padding:4px 14px;border-radius:10px;pointer-events:none;background:rgba(0,0,0,.55);color:#ffe9a8;font-size:13px;font-weight:bold;letter-spacing:.3px;display:none;white-space:nowrap;"></div>
 
     <button id="pause">Ⅱ</button>
 
@@ -120,15 +121,15 @@ canvas{ display:block; }
 
     <div id="controls">
         <div class="control-hint">W / ↑ — газ</div>
-        <div class="control-hint">S / ↓ — тормоз</div>
-        <div class="control-hint">A D / ← → — руль</div>
+        <div class="control-hint">S / ↓ — гальма</div>
+        <div class="control-hint">A D / ← → — кермо</div>
     </div>
 
     <div id="message">
-        <h2 id="message-title">Погоня окончена</h2>
+        <h2 id="message-title">Погоня завершена</h2>
         <div id="message-text"></div>
         <br>
-        <button id="restart">Начать заново</button>
+        <button id="restart">Почати заново</button>
     </div>
 
 </div>

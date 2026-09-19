@@ -202,10 +202,11 @@ function getRoadY(x, z){
 const BRIDGES = [];       // проезжие/дворовые мосты — по ним едут машины
 // Габарит проезда под мостом: кузов ~2.2м + запас. Раньше 3.4 — легковушка
 // визуально цепляла балку на спусках (Польский спуск / Греческая).
-const BRIDGE_RISE = 4.8;
-const PED_BRIDGE_RISE = 4.4;
+const BRIDGE_RISE = 3.4; // v26: +1м запаса под мостом
+const PED_BRIDGE_RISE = 2.2;
 
 function archProfile(t){
+    // Слегка выпуклая дуга невысокого пролёта; концы (±12м выносы) — в землю.
     t = Math.max(0, Math.min(1, t));
     return Math.sin(t*Math.PI);
 }
@@ -292,8 +293,8 @@ try{
     document.getElementById('game').appendChild(renderer.domElement);
 }catch(e){
     document.getElementById('game').innerHTML =
-        '<div style="color:white;padding:30px;font-family:Arial"><h2>Не удалось загрузить 3D-движок</h2>' +
-        '<p>Проверь подключение к интернету и перезагрузи страницу.</p></div>';
+        '<div style="color:white;padding:30px;font-family:Arial"><h2>Не вдалося завантажити 3D-рушій</h2>' +
+        '<p>Перевір підключення до інтернету та перезавантаж сторінку.</p></div>';
     throw e;
 }
 
@@ -427,6 +428,50 @@ const MAIN_STREETS = STREETS.filter(s => s.cls==='main' && s.path.total>10);
    Число машин на улице пропорционально её длине.
 ========================================================= */
 STREETS.forEach((s,i)=>{ s._idx=i; });
+/* v20: пространственный индекс улиц по сегментам (паддинг 12м). */
+const STREET_CELL = 60;
+const STREET_PAD = 12;
+const streetGrid = new Map();
+function streetCellKey(cx,cz){ return cx*100003+cz; }
+(function initStreetGrid(){
+    for(const st of STREETS){
+        const segs = st.path.segs;
+        for(let k=0;k<segs.length;k++){
+            const sg = segs[k];
+            const ax=Math.min(sg.x1,sg.x2)-STREET_PAD, bx=Math.max(sg.x1,sg.x2)+STREET_PAD;
+            const az=Math.min(sg.z1,sg.z2)-STREET_PAD, bz=Math.max(sg.z1,sg.z2)+STREET_PAD;
+            const cx0=Math.floor(ax/STREET_CELL), cx1=Math.floor(bx/STREET_CELL);
+            const cz0=Math.floor(az/STREET_CELL), cz1=Math.floor(bz/STREET_CELL);
+            for(let cx=cx0;cx<=cx1;cx++) for(let cz=cz0;cz<=cz1;cz++){
+                const key=streetCellKey(cx,cz);
+                let arr=streetGrid.get(key); if(!arr){arr=[];streetGrid.set(key,arr);}
+                arr.push(st._idx);
+            }
+        }
+    }
+})();
+let streetQueryStamp = 0;
+function queryStreets(x,z,range){
+    const out=[]; const stamp=++streetQueryStamp;
+    const cx0=Math.floor((x-range)/STREET_CELL), cx1=Math.floor((x+range)/STREET_CELL);
+    const cz0=Math.floor((z-range)/STREET_CELL), cz1=Math.floor((z+range)/STREET_CELL);
+    for(let cx=cx0;cx<=cx1;cx++) for(let cz=cz0;cz<=cz1;cz++){
+        const arr=streetGrid.get(streetCellKey(cx,cz)); if(!arr) continue;
+        for(const i of arr){ const st=STREETS[i]; if(st._q===stamp) continue; st._q=stamp; out.push(st); }
+    }
+    return out;
+}
+let streetBoxStamp = 0;
+function queryStreetsBox(minX,maxX,minZ,maxZ){
+    const out=[]; const stamp=++streetBoxStamp;
+    const cx0=Math.floor(minX/STREET_CELL), cx1=Math.floor(maxX/STREET_CELL);
+    const cz0=Math.floor(minZ/STREET_CELL), cz1=Math.floor(maxZ/STREET_CELL);
+    for(let cx=cx0;cx<=cx1;cx++) for(let cz=cz0;cz<=cz1;cz++){
+        const arr=streetGrid.get(streetCellKey(cx,cz)); if(!arr) continue;
+        for(const i of arr){ const st=STREETS[i]; if(st._qb===stamp) continue; st._qb=stamp; out.push(st); }
+    }
+    return out;
+}
 const TRAFFIC_MIN_LEN = 30;
 const TRAFFIC_STREETS = DRIVABLE_STREETS.filter(s=>s.path.total>=TRAFFIC_MIN_LEN);
 if(!TRAFFIC_STREETS.length) TRAFFIC_STREETS.push(...DRIVABLE_STREETS);
@@ -474,13 +519,33 @@ function streetLinks(st, end){
             }
         }
     }
+    // v26: стыки-Т: конец упирается в середину чужой улицы
+    for(const c of queryStreets(pe.x,pe.z,10)){
+        if(c===st||c.bridge) continue;
+        if(TRAFFIC_STREETS.indexOf(c)<0) continue;
+        const d=distanceToPath(c.path,pe.x,pe.z);
+        if(d>10) continue;
+        const s=closestS(c.path,pe.x,pe.z);
+        if(s<2||s>c.path.total-2) continue;
+        const pp=samplePath(c.path,s,false);
+        for(const dir of [1,-1]){
+            if(c.oneWay&&dir<0) continue;
+            let dup=false;
+            for(const e of L){ if(e.st===c&&e.dir===dir){dup=true;break;} }
+            if(dup) continue;
+            const dot=ax*pp.tx*dir+az*pp.tz*dir;
+            const ang=Math.acos(Math.max(-1,Math.min(1,dot)));
+            const score=ang+(c.name&&c.name===st.name?-0.5:0)+(c.path.total<25?1.0:0)+0.3;
+            L.push({st:c,dir,s:s,score:score});
+        }
+    }
     L.sort((a,b)=>a.score-b.score);
     streetNodeCache.set(key,L);
     return L;
 }
 
 function tooCloseToAnyStreet(x,z,margin,exclude){
-    for(const st of STREETS){
+    for(const st of queryStreets(x,z,margin+12)){
         if(st===exclude) continue;
         const bb = st.bbox;
         if(x<bb.minX-margin||x>bb.maxX+margin||z<bb.minZ-margin||z>bb.maxZ+margin) continue;
@@ -495,7 +560,7 @@ function tooCloseToAnyStreet(x,z,margin,exclude){
 // там развязка по высоте). Нужно, чтобы service-ветка начиналась от кромки
 // главной дороги, а не от её оси, и ped не лежал поверх проезжей части.
 function insideHigherRoad(x,z,cls,exclude){
-    for(const st of STREETS){
+    for(const st of queryStreets(x,z,8)){
         if(st===exclude||st.bridge) continue;
         if(cls==='service'){ if(st.cls!=='main') continue; }
         else if(cls==='ped'){ if(st.cls!=='main'&&st.cls!=='service') continue; }
@@ -537,11 +602,14 @@ function bucketPush(map, key, val){
 
 /* ---- здания: коллизии считаем для ВСЕХ сразу (дёшево — числа),
    визуальный меш строится позже, по чанкам ---- */
+const BLDG_NUDGE={"B002657":[1.9,0.42],"B002856":[0.84,-2.33],"B003867":[2.24,-0.45],"B003939":[1.8,0.25],"B004572":[2.13,0.23],"B004973":[1.88,-0.48],"B006112":[1.7,1.92],"B006566":[-0.37,-2.41],"B007009":[0.19,-2.71],"B007019":[-0.28,2.01],"B007701":[0.14,-1.86],"B008075":[-2.07,0.6],"B009735":[-0.18,2.05],"B010048":[0.19,-2.32],"B010049":[0.24,-2.87],"B011100":[-0.63,1.91],"B011128":[-1.86,-0.21],"B011129":[-1.97,-0.22],"B011307":[0.42,-2.14],"B012345":[-2.04,-1.4],"B012431":[-1.86,1.22],"B012454":[-1.86,1.22],"B012567":[1.7,-1.21],"B012640":[-1.38,-2.4],"B012641":[-1.17,-2.05],"B012899":[-1.9,-0.6],"B012901":[-1.97,-0.62],"B012918":[-1.78,-1.51],"B013230":[2.1,2.04],"B013276":[0.24,2.13],"B013319":[-2.75,-1.16],"B013137":[1.15,0.36],"B013682":[-1.95,0.89],"B013686":[-2.24,0.98],"B013772":[2.58,0.28],"B013821":[-1.75,0.83],"B014054":[-0.95,-2.43],"B014057":[-0.91,-1.88],"B014103":[-1.74,0.75],"B014213":[-1.76,0.4],"B014467":[-0.57,-1.97],"B014507":[-1.62,0.96],"B014837":[-2.05,-0.54],"B014903":[-2.16,-0.2],"B014904":[-2.23,0.25],"B015030":[-2.66,-0.79],"B016644":[2.32,-1.31],"B016658":[-1.6,0.89],"B017110":[-0.9,-1.78],"B017164":[2.18,-0.3],"B017656":[-0.66,-1.71],"B017791":[-1.72,1.46],"B017792":[-1.81,1.54],"B017972":[-0.92,-1.82],"B018210":[-1.81,-0.3],"B018364":[-1.44,-1.31],"B018366":[-1.79,-2.06],"B018365":[-0.92,-0.89],"B018367":[-0.86,-1.03],"B013792":[-0.79,-0.78],"B013594":[0.35,0.36],"B019060":[-2.14,-1.48],"B019272":[0.16,2.69],"B019429":[1.79,0.18],"B019470":[-0.54,2.71],"B019981":[0.07,-2.04],"B020274":[-2.82,-0.07],"B021078":[-1.34,-0.08],"B021080":[0.37,1.62],"B021114":[0.59,-2.75],"B022423":[-0.46,-1.98],"B022424":[-0.47,-2],"B022426":[-0.47,-2.04],"B022431":[-0.53,-2.27],"B022432":[-0.44,-1.87],"B022477":[-0.44,-1.88],"B022485":[-0.42,-1.8],"B022486":[-0.41,-1.77],"B022493":[-0.56,-2.41],"B023803":[1.52,-2.16],"B024469":[2.48,-0.15],"B024615":[-0.57,-1.46],"B024734":[2.26,-0.6],"B024794":[-0.73,-2],"B024914":[-0.34,-2.07],"B025435":[1.1,-1.66],"B025471":[-1.13,1.49],"B025472":[-1.13,1.49],"B025810":[-1.46,-1.23],"B026057":[1.96,1.62],"B026105":[1.73,1.42],"B026272":[1.23,-2],"B027707":[-1.83,-1.76],"B027747":[-0.6,-1.7],"B027971":[0.39,-2.53],"B027972":[0.33,-2.13],"B028500":[-0.77,-1.96],"B030204":[-0.26,-2.06],"B030273":[-1.25,1.69],"B030425":[-1.7,1.47],"B031432":[-1.48,-2.01],"B031941":[-2.24,0.95],"B031942":[-2.07,1.27],"B032171":[0.85,1.59],"B032182":[-0.53,-1.94],"B032183":[-0.57,-2.11],"B032191":[0.5,2.06],"B032212":[1.65,-0.9],"B032713":[-1.18,2.61],"B033790":[-1.81,0.22],"B033797":[-2.54,0.25],"B035263":[-0.47,1.92],"B035486":[-1.83,0.46],"B035556":[-0.77,-1.79],"B035640":[-1.77,-0.5],"B035642":[-2.28,-0.65],"B035676":[-2.83,0.45],"B036329":[0.06,-2.12],"B036358":[0.08,-2.98],"B036412":[0.05,-1.94],"B036702":[0.07,-2.24],"B036961":[0.83,-1.01],"B037150":[-1.48,-0.84],"B037351":[0.35,2.43],"B037421":[-0.43,-2.19],"B037428":[1.15,-1.56],"B037950":[-0.54,-2.08],"B038128":[-2.28,0.37],"B038491":[-1.81,0.19],"B038726":[-1.51,-1.23],"B039036":[-2.02,-1.01],"B039518":[-0.58,-2.91],"B040263":[0.05,-1.94],"B040266":[2.93,-0.42],"B040268":[2.58,-0.37],"B040299":[1.88,-0.28],"B040323":[2.26,-0.32],"B040491":[-1.82,-0.25],"B040517":[2.41,0.06],"B041303":[0.98,1.23],"B041361":[-1.2,-1.9],"B041363":[-1.31,-2.08],"B041373":[-1.8,-2.23],"B041609":[-1.79,-1.76],"B042495":[2.27,0.08],"B042535":[1.94,0.08],"B042651":[-2.06,-0.14],"B042652":[-2.06,-0.14],"B043157":[-2.63,0.11],"B043179":[-2.79,-0.18],"B043180":[-2.39,-0.16],"B043299":[1.82,1.74],"B043318":[-1.5,-0.85],"B043321":[-1.21,-0.88],"B043364":[1.71,1.35],"B043461":[-2.45,0.45],"B043489":[0.29,1.92],"B043555":[0.3,1.93],"B043837":[-0.15,-2.21],"B043857":[-2.22,0.04],"B043917":[2.06,-0.2],"B044014":[-2.47,0.15],"B044099":[-1.33,-0.97],"B044100":[-1.96,-1.43],"B044101":[-2.05,-1.32],"B044102":[-1.96,-1.27],"B044116":[2.07,-0.18],"B045783":[-2.06,-0.03],"B046280":[0.27,-2.83],"B046412":[-0.59,-2.09],"B047565":[-1.37,-1.74],"B047649":[-1.98,0.84],"B047650":[-2.05,0.87],"B047651":[-2.2,0.94],"B047652":[-1.94,1.11],"B048317":[1.14,1.94],"B048361":[-0.81,-2.68]};
 (function initBuildings(){
     for(let i=0;i<OSM_DATA.buildings.length;i++){
         const b = OSM_DATA.buildings[i];
         const pts = [];
         for(let k=0;k<b.p.length;k+=2) pts.push([b.p[k], b.p[k+1]]);
+        const _ng=BLDG_NUDGE[b.id];
+        if(_ng){ for(const q of pts){ q[0]+=_ng[0]; q[1]+=_ng[1]; } }
         if(pts.length<3) continue;
 
         let baseY=-Infinity, lowY=Infinity, minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
@@ -795,7 +863,7 @@ function splitEdgeGaps(x1,z1,x2,z2,gaps){
 }
 function driveRoadColorAt(x,z){
     let best=null, bd=Infinity;
-    for(const st of STREETS){
+    for(const st of queryStreets(x,z,30)){
         if(st.cls!=='main'&&st.cls!=='service') continue;
         const bb=st.bbox;
         if(x<bb.minX-30||x>bb.maxX+30||z<bb.minZ-30||z>bb.maxZ+30) continue;
@@ -822,6 +890,7 @@ function drawGradientDriveway(merger, mx,mz, odx,odz, px,pz,hw, yWall, maxLen){
         const d0=endD*i/n, d1=endD*(i+1)/n;
         const x0=mx+odx*d0, z0=mz+odz*d0;
         const x1=mx+odx*d1, z1=mz+odz*d1;
+        if(roadClearance(x1,z1)<0.3) break;
         const y0=yWall+(getTerrainY(x0,z0)+0.06-yWall)*(d0/Math.max(endD,0.001))*0.9;
         const y1=yWall+(getTerrainY(x1,z1)+0.06-yWall)*(d1/Math.max(endD,0.001))*0.9;
         merger.add([x0+px*hw,y0,z0+pz*hw, x0-px*hw,y0,z0-pz*hw, x1+px*hw,y1,z1+pz*hw, x1-px*hw,y1,z1-pz*hw],[0,1,2,1,3,2],roadCol);
@@ -905,6 +974,50 @@ function addArchDeadWall(merger, mx,mz, odx,odz, hw, yBase, yTop){
 // Дом со сквозными арками без внутреннего двора: стены с НАСТОЯЩИМИ
 // отверстиями (а не сплошной экструд), крыша-кап, внутри тоннелей пусто,
 // порталы — круглые светлые обрамления. Пол тоннеля — цветом дороги.
+/* Скатная крыша по тегу roof:shape (gabled — конёк во всю длину, hipped —
+   укороченный). Только для выпуклых контуров до 10 точек; иначе false. */
+function addRoofShape(merger, poly, yTop, col, shape){
+    const n=poly.length;
+    if(n<3||n>10) return false;
+    let s0=0;
+    for(let i=0;i<n;i++){
+        const ax=poly[i][0], az=poly[i][1];
+        const bx=poly[(i+1)%n][0], bz=poly[(i+1)%n][1];
+        const cx=poly[(i+2)%n][0], cz=poly[(i+2)%n][1];
+        const cr=(bx-ax)*(cz-bz)-(bz-az)*(cx-bx);
+        if(i===0) s0=Math.sign(cr);
+        else if(cr!==0&&Math.sign(cr)!==s0) return false;
+    }
+    let bi=0,bj=1,bd=0;
+    for(let i=0;i<n;i++) for(let j=i+1;j<n;j++){
+        const d=Math.hypot(poly[i][0]-poly[j][0],poly[i][1]-poly[j][1]);
+        if(d>bd){bd=d;bi=i;bj=j;}
+    }
+    if(bd<2) return false;
+    const mx=(poly[bi][0]+poly[bj][0])/2, mz=(poly[bi][1]+poly[bj][1])/2;
+    let dx=poly[bj][0]-poly[bi][0], dz=poly[bj][1]-poly[bi][1];
+    const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+    const hl=(shape==='gabled'?0.5:0.28)*bd;
+    const R1=[mx-dx*hl,mz-dz*hl], R2=[mx+dx*hl,mz+dz*hl];
+    if(!pointInPolygon(R1[0],R1[1],poly)||!pointInPolygon(R2[0],R2[1],poly)) return false;
+    const rh=Math.min(2.8,Math.max(1.5,bd*0.12));
+    const yR=yTop+rh;
+    const rdx=R2[0]-R1[0], rdz=R2[1]-R1[1], rl2=rdx*rdx+rdz*rdz||1e-9;
+    const proj=(px,pz)=>{
+        const t=Math.max(0,Math.min(1,((px-R1[0])*rdx+(pz-R1[1])*rdz)/rl2));
+        return [R1[0]+rdx*t,yR,R1[1]+rdz*t];
+    };
+    for(let i=0;i<n;i++){
+        const ax=poly[i][0], az=poly[i][1], bx=poly[(i+1)%n][0], bz=poly[(i+1)%n][1];
+        const pa=proj(ax,az), pb=proj(bx,bz);
+        if(Math.hypot(pa[0]-pb[0],pa[2]-pb[2])<0.05){
+            merger.add([ax,yTop,az, bx,yTop,bz, pa[0],pa[1],pa[2]],[0,1,2],col);
+        }else{
+            merger.add([ax,yTop,az, bx,yTop,bz, pa[0],pa[1],pa[2], pb[0],pb[1],pb[2]],[0,1,2,1,3,2],col);
+        }
+    }
+    return true;
+}
 function buildSlotBuilding(merger, plaques, bi){
     const bData=OSM_DATA.buildings[bi];
     const rec=buildings[bi];
@@ -936,6 +1049,7 @@ function buildSlotBuilding(merger, plaques, bi){
         }
     }
     addRoofCap(merger, outer, yTop, col);
+    if(bData.roof) addRoofShape(merger, outer, yTop, col, bData.roof);
     for(const ss of a.slots){
         let dx=ss.x2-ss.x1, dz=ss.z2-ss.z1;
         const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
@@ -1075,8 +1189,11 @@ const interByChunk = new Map();
     const raw=[];
     for(let i=0;i<sts.length;i++){
         const A=sts[i];
-        for(let j=i+1;j<sts.length;j++){
-            const B=sts[j];
+        const _cand = queryStreetsBox(A.bbox.minX-2,A.bbox.maxX+2,A.bbox.minZ-2,A.bbox.maxZ+2);
+        for(const B of _cand){
+            if(B._idx<=A._idx) continue;
+            if(B.cls!=='main'&&B.cls!=='service') continue;
+            if(B.bridge||B.path.total<25) continue;
             if(B.bbox.maxX<A.bbox.minX-2||B.bbox.minX>A.bbox.maxX+2) continue;
             if(B.bbox.maxZ<A.bbox.minZ-2||B.bbox.minZ>A.bbox.maxZ+2) continue;
             for(const sa of A.path.segs){
@@ -1236,29 +1353,37 @@ const SIGN_POINTS = [];
 const WATER_LEVEL = 0.35; // Terrarium без батиметрии: море=0 занижено до -3, уровень моря фиксирован
 const BEACH_BAND = 3.2; // метров выше уровня воды — песчаная полоса на стыке
 
-function createGround(){
+function loadChunkGround(cx,cz){
+    // Земля и вода чанка — по тем же глобальным клеткам DEM (общие рёбра
+    // совпадают, трещин нет). Плоские участки дальше правятся патчами высот.
     const g = ELEV_DATA;
-    const segX = g.segX, segZ = g.segZ;
-    const vertsPerRow = segX+1;
-    const vertices=[], uvs=[], colors=[];
+    const fx0=(DIST_MIN_X+cx*CHUNK_SIZE-g.minX)/(g.maxX-g.minX)*g.segX;
+    const fx1=(DIST_MIN_X+(cx+1)*CHUNK_SIZE-g.minX)/(g.maxX-g.minX)*g.segX;
+    const fz0=(DIST_MIN_Z+cz*CHUNK_SIZE-g.minZ)/(g.maxZ-g.minZ)*g.segZ;
+    const fz1=(DIST_MIN_Z+(cz+1)*CHUNK_SIZE-g.minZ)/(g.maxZ-g.minZ)*g.segZ;
+    const ix0=Math.max(0,Math.floor(fx0)-1), ix1=Math.min(g.segX,Math.ceil(fx1)+1);
+    const iz0=Math.max(0,Math.floor(fz0)-1), iz1=Math.min(g.segZ,Math.ceil(fz1)+1);
+    const group = new THREE.Group();
     const landColor = new THREE.Color(0x33422f);
     const sandColor = new THREE.Color(0xd8c48a);
-    for(let iz=0; iz<=segZ; iz++){
-        const z = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*iz/segZ;
-        for(let ix=0; ix<=segX; ix++){
-            const x = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*ix/segX;
-            const y = g.values[iz*vertsPerRow+ix];
+    const vertsPerRow = ix1-ix0+1;
+    const vertices=[], uvs=[], colors=[];
+    for(let iz=iz0; iz<=iz1; iz++){
+        const z = g.minZ + (g.maxZ-g.minZ)*iz/g.segZ;
+        for(let ix=ix0; ix<=ix1; ix++){
+            const x = g.minX + (g.maxX-g.minX)*ix/g.segX;
+            const y = g.values[iz*(g.segX+1)+ix];
             vertices.push(x, y, z);
-            uvs.push(ix/segX, iz/segZ);
+            uvs.push(ix/g.segX, iz/g.segZ);
             const t = THREE.MathUtils.clamp((y-WATER_LEVEL)/BEACH_BAND, 0, 1);
             const c = sandColor.clone().lerp(landColor, t);
             colors.push(c.r, c.g, c.b);
         }
     }
     const indices=[];
-    for(let iz=0; iz<segZ; iz++){
-        for(let ix=0; ix<segX; ix++){
-            const a=iz*vertsPerRow+ix, b=a+1, c=a+vertsPerRow, d=c+1;
+    for(let iz=iz0; iz<iz1; iz++){
+        for(let ix=ix0; ix<ix1; ix++){
+            const a=(iz-iz0)*vertsPerRow+(ix-ix0), b=a+1, c=a+vertsPerRow, d=c+1;
             indices.push(a,c,b, b,c,d);
         }
     }
@@ -1268,43 +1393,90 @@ function createGround(){
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors,3));
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
-    const mesh = new THREE.Mesh(geometry, groundMat);
-    scene.add(mesh);
-    return mesh;
-}
-const ground = createGround();
-
-function createWaterMesh(){
-    const g = ELEV_DATA;
-    const segX = g.segX, segZ = g.segZ;
-    const vertsPerRow = segX+1;
+    group.add(new THREE.Mesh(geometry, groundMat));
     const waterMat = new THREE.MeshLambertMaterial({ color:0x2f7fb8, transparent:true, opacity:0.88, depthWrite:false });
-    const verts=[], idx=[]; let vc=0;
-    for(let iz=0; iz<segZ; iz++){
-        for(let ix=0; ix<segX; ix++){
-            const a=iz*vertsPerRow+ix, b=a+1, c=a+vertsPerRow, d=c+1;
+    const wverts=[], widx=[]; let vc=0;
+    for(let iz=iz0; iz<iz1; iz++){
+        for(let ix=ix0; ix<ix1; ix++){
+            const a=iz*(g.segX+1)+ix, b=a+1, c=a+g.segX+1, d=c+1;
             const va=g.values[a], vb=g.values[b], vc2=g.values[c], vd=g.values[d];
             if(va>WATER_LEVEL || vb>WATER_LEVEL || vc2>WATER_LEVEL || vd>WATER_LEVEL) continue;
-            const x0 = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*ix/segX;
-            const x1 = DIST_MIN_X + (DIST_MAX_X-DIST_MIN_X)*(ix+1)/segX;
-            const z0 = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*iz/segZ;
-            const z1 = DIST_MIN_Z + (DIST_MAX_Z-DIST_MIN_Z)*(iz+1)/segZ;
-            const y = WATER_LEVEL + 0.08; // плоская гладь, чуть выше уровня "дна"
-            verts.push(x0,y,z0, x1,y,z0, x0,y,z1, x1,y,z1);
-            idx.push(vc,vc+2,vc+1, vc+1,vc+2,vc+3);
+            const x0 = g.minX + (g.maxX-g.minX)*ix/g.segX;
+            const x1 = g.minX + (g.maxX-g.minX)*(ix+1)/g.segX;
+            const z0 = g.minZ + (g.maxZ-g.minZ)*iz/g.segZ;
+            const z1 = g.minZ + (g.maxZ-g.minZ)*(iz+1)/g.segZ;
+            const y = WATER_LEVEL + 0.08;
+            wverts.push(x0,y,z0, x1,y,z0, x0,y,z1, x1,y,z1);
+            widx.push(vc,vc+2,vc+1, vc+1,vc+2,vc+3);
             vc+=4;
         }
     }
-    if(!verts.length) return null;
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
-    geometry.setIndex(idx);
-    geometry.computeVertexNormals();
-    const mesh = new THREE.Mesh(geometry, waterMat);
-    scene.add(mesh);
-    return mesh;
+    if(wverts.length){
+        const wgeo = new THREE.BufferGeometry();
+        wgeo.setAttribute('position', new THREE.Float32BufferAttribute(wverts,3));
+        wgeo.setIndex(widx);
+        wgeo.computeVertexNormals();
+        group.add(new THREE.Mesh(wgeo, waterMat));
+    }
+    return group;
 }
-createWaterMesh();
+
+/* Лестницы: ступени по OSM steps + Потёмкинская (OSM_DATA.stairs из сборки) —
+   один статичный merged-меш: проступи + подступенки + боковые тетивы. */
+const stairMat = new THREE.MeshLambertMaterial({ color:0x9a938a, side:THREE.DoubleSide });
+(function buildStairsMesh(){
+    const list = OSM_DATA.stairs || [];
+    if(!list.length) return;
+    const merger = createMeshMerger(stairMat, false);
+    const col = [1,1,1];
+    for(const f of list){
+        const dx=f.bx-f.ax, dz=f.bz-f.az;
+        const L=Math.hypot(dx,dz);
+        if(L<4) continue;
+        const ux=dx/L, uz=dz/L, px=-uz, pz=ux;
+        const topH=(f.topH!==undefined)?f.topH:getTerrainY(f.ax,f.az);
+        const botH=(f.botH!==undefined)?f.botH:getTerrainY(f.bx,f.bz);
+        const drop=topH-botH;
+        if(drop<1) continue;
+        const n0=Math.max(4,Math.min(220,f.steps||Math.round(L/0.75)));
+        const hw0=f.w0/2, hw1=f.w1/2;
+        // Пролёты с площадками (Потёмкинская: 10 маршей) или равномерные ступени
+        const recs=[];
+        if(f.spans&&f.spans.length){
+            const nF=f.spans.length, landRun=1.5;
+            let S=0; for(const c of f.spans) S+=c;
+            const pitch=(L-landRun*(nF-1))/S;
+            let s=0;
+            for(let fi=0;fi<nF;fi++){
+                for(let k=0;k<f.spans[fi];k++){ recs.push([s,s+pitch]); s+=pitch; }
+                if(fi<nF-1) s+=landRun;
+            }
+            const sc=L/(s||1);
+            for(const r of recs){ r[0]*=sc; r[1]*=sc; }
+        }else{
+            for(let k=0;k<n0;k++) recs.push([k*L/n0,(k+1)*L/n0]);
+        }
+        for(const rs of recs){
+            const t0=rs[0]/L, t1=rs[1]/L, tm=(t0+t1)/2;
+            const y0=topH-drop*t0, y1=topH-drop*t1;
+            const cx0=f.ax+dx*t0, cz0=f.az+dz*t0, cx1=f.ax+dx*t1, cz1=f.az+dz*t1;
+            const hw=hw0+(hw1-hw0)*tm;
+            // проступь (плоская) на высоте передней кромки
+            merger.add([cx0+px*hw,y1,cz0+pz*hw, cx0-px*hw,y1,cz0-pz*hw, cx1+px*hw,y1,cz1+pz*hw, cx1-px*hw,y1,cz1-pz*hw],[0,1,2,1,3,2],col);
+            // подступенок у задней кромки
+            merger.add([cx0+px*hw,y1,cz0+pz*hw, cx0-px*hw,y1,cz0-pz*hw, cx0+px*hw,y0,cz0+pz*hw, cx0-px*hw,y0,cz0-pz*hw],[0,1,2,1,3,2],col);
+        }
+        // боковые тетивы во всю длину
+        for(const s of [-1,1]){
+            const ox=px*s, oz=pz*s;
+            const wA=hw0, wB=hw1;
+            merger.add([f.ax+ox*wA,topH+0.9,f.az+oz*wA, f.bx+ox*wB,botH+0.9,f.bz+oz*wB, f.ax+ox*wA,topH-0.6,f.az+oz*wA, f.bx+ox*wB,botH-0.6,f.bz+oz*wB],[0,1,2,1,3,2],col);
+        }
+    }
+    const mesh=merger.build();
+    if(mesh){ mesh.frustumCulled=false; scene.add(mesh); }
+})();
+const stairColliders = (OSM_DATA.stairs||[]).map(f=>({ax:f.ax,az:f.az,bx:f.bx,bz:f.bz,hw:Math.max(f.w0,f.w1)/2}));
 
 /* =========================================================
    ЗАБОР ПО ПЕРИМЕТРУ — чтобы издалека было видно "дальше дороги нет"
@@ -1397,7 +1569,7 @@ function findNearestBuildingBaseY(x,z){
     return best ? best.baseY : getTerrainY(x,z);
 }
 
-function circleHitsBuilding(position, radius){
+function circleHitsBuilding(position, radius, allowMouth){
     const x=position.x, z=position.z;
     const candidates = queryGrid(x,z,radius+2);
     for(const idx of candidates){
@@ -1416,7 +1588,9 @@ function circleHitsBuilding(position, radius){
             if(a.inner && pointInPolygon(x,z,a.inner)) continue;
             if(pointInPolygon(x,z,b.polygon)) return true;
             if(distPointToPolygon(x,z,b.polygon) < radius){
-                if(nearArchMouth(a,x,z,radius)) continue;
+                // Послабление у порталов — только для едущих (проезд сквозь
+                // арку); при расстановке (по умолчанию) стены сплошные.
+                if(allowMouth && nearArchMouth(a,x,z,radius)) continue;
                 return true;
             }
             continue;
@@ -1430,7 +1604,7 @@ function circleHitsBuilding(position, radius){
 function moveWithBuildingCollision(object, dx, dz, radius){
     const oldX=object.position.x, oldZ=object.position.z;
     object.position.x += dx; object.position.z += dz;
-    if(circleHitsBuilding(object.position, radius)){
+    if(circleHitsBuilding(object.position, radius, true)){
         object.position.x=oldX; object.position.z=oldZ;
         return false;
     }
@@ -1520,7 +1694,7 @@ function pickPlaqueEdge(pts){
         const [x1,z1]=pts[i], [x2,z2]=pts[(i+1)%n];
         const mx=(x1+x2)/2, mz=(z1+z2)/2;
         let d = Infinity;
-        for(const st of STREETS){
+        for(const st of queryStreets(mx,mz,200)){
             if(st.cls==='ped') continue;
             const bb=st.bbox;
             if(mx<bb.minX-45||mx>bb.maxX+45||mz<bb.minZ-45||mz>bb.maxZ+45) continue;
@@ -1719,7 +1893,13 @@ function loadChunkBuildings(cx,cz){
         const posAttr = geometry.attributes.position;
         if(!posAttr) continue;
         const pos = posAttr.array;
-        for(let i=1;i<pos.length;i+=3) pos[i]+=baseY;
+        // v25: юбка — низ тянем к земле, дом не висит над склоном
+        for(let i=1;i<pos.length;i+=3){
+            if(Math.abs(pos[i])<1e-6){
+                const gy=getTerrainY(pos[i-1],pos[i+1])-0.2;
+                pos[i]=Math.min(baseY,gy);
+            }else pos[i]+=baseY;
+        }
 
         const idxAttr = geometry.index;
         let idxArr;
@@ -1735,6 +1915,7 @@ function loadChunkBuildings(cx,cz){
         const col = [c.r,c.g,c.b];
 
         merger.add(pos, idxArr, col);
+        if(bData.roof) addRoofShape(merger, pts, baseY+bData.h, col, bData.roof);
 
         // ЦОКОЛЬ: на реальном рельефе фундамент здания мог "выходить"
         // из земли не всеми углами — тянем стену вниз до нижней точки
@@ -1837,7 +2018,7 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
 // пешеходных не должны лежать на чужой проезжей части: иначе ветка
 // визуально тянется с оси главной дороги.
 function insideAnyRoad(x,z,exclude){
-    for(const st of STREETS){
+    for(const st of queryStreets(x,z,8)){
         if(st===exclude||st.bridge) continue;
         if(st.cls!=='main'&&st.cls!=='service') continue;
         const bb = st.bbox;
@@ -1875,7 +2056,7 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW)
                 const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
                 if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(doClipSw && insideAnyRoad(midX,midZ,street))){
                     const verts=[prev.ax,prev.ay,prev.az, prev.bx,prev.by,prev.bz, cur.ax,cur.ay,cur.az, cur.bx,cur.by,cur.bz];
-                    merger.add(verts,[0,1,2,1,3,2],[1,1,1]);
+                    merger.add(verts,side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],[1,1,1]); // v23: side=-1 был невидим
                 }
             }
             prev=cur;
@@ -1921,7 +2102,7 @@ function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
                         const yby=(elevate?elevate(pbx,pbz):getRoadY(pbx,pbz))+0.17;
                         const ycy=(elevate?elevate(cax,caz):getRoadY(cax,caz))+0.17;
                         const ydy=(elevate?elevate(cbx,cbz):getRoadY(cbx,cbz))+0.17;
-                        merger.add([pax,yay,paz, pbx,yby,pbz, cax,ycy,caz, cbx,ydy,cbz],[0,1,2,1,3,2],col);
+                        merger.add([pax,yay,paz, pbx,yby,pbz, cax,ycy,caz, cbx,ydy,cbz],side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],col); // v23
                     }
                 }
             }
@@ -1934,7 +2115,7 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1){
     const path = street.path;
     // Реальная ширина дорожной разметки — ~10-15 см, а не почти метр,
     // как было раньше (0.85 выглядело как жирная белая полоса-ошибка).
-    const markW=0.14, yOff=0.13, subLen=3.5;
+    const markW=0.14, yOff=0.05, subLen=3.5; // v32: разметка ниже, не прошивает кузов
 
     function line(perpOffset, dash, gap){
         for(let s=0; s<path.total; s+=dash+gap){
@@ -1945,6 +2126,7 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1){
                 const pa=samplePath(path,sa,false), pb=samplePath(path,sb,false);
                 const midX=(pa.x+pb.x)/2, midZ=(pa.z+pb.z)/2;
                 if(midX<x0||midX>=x1||midZ<z0||midZ>=z1) continue;
+                if(insideAnyRoad(midX,midZ,street)) continue;
                 const ra=-pa.tz, rza=pa.tx, rb=-pb.tz, rzb=pb.tx;
                 const ax=pa.x+ra*perpOffset, az=pa.z+rza*perpOffset;
                 const bx=pb.x+rb*perpOffset, bz=pb.z+rzb*perpOffset;
@@ -1964,6 +2146,7 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1){
     }
 }
 
+const PED_COVERED_BY_STAIRS=new Set([3835]); // v26: дорожку закрывает лестница-объект
 function loadChunkRoads(cx,cz){
     const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
     const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
@@ -1983,6 +2166,7 @@ function loadChunkRoads(cx,cz){
         const bb = street.bbox;
         if(bb.maxX < x0-margin || bb.minX > x1+margin) continue;
         if(bb.maxZ < z0-margin || bb.minZ > z1+margin) continue;
+        if(PED_COVERED_BY_STAIRS.has(street._idx)) continue; // v26
         if(street.bridge && street.cls==='ped'){
             // Дубль автомобильного моста (как на Греческой): отдельный узкий
             // пешеходный пролёт рядом с мостом не рисуем — у моста уже есть
@@ -2157,9 +2341,9 @@ function loadChunkPassages(cx,cz){
     return group.children.length ? group : null;
 }
 
-/* =========================================================
-   ЧАНК-ЗАГРУЗЧИКИ: ПЕРЕХОДЫ (зебра)
-========================================================= */
+/* Дедуп зебр в пределах чанка: авто-углы и OSM-переходы рядом (раздвоенные
+   проезжие части, Т-стыки) рисуются один раз */
+const drawnZM={key:null,arr:[]};
 
 function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
     // Зебра как в реале: полосы ВЫТЯНУТЫ ВДОЛЬ движения (длина ~2.8м),
@@ -2180,6 +2364,20 @@ function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
     }
 }
 
+/* v22: привязка зебры к оси дороги — иначе рисуется на тротуаре/дворе. */
+function snapZebraToRoad(x,z){
+    let best=null,bd=Infinity,bw=6;
+    for(const o of queryStreets(x,z,60)){
+        if(o.cls!=='main'&&o.cls!=='service') continue;
+        if(o.bridge) continue;
+        const d=distanceToPath(o.path,x,z);
+        if(d<bd){bd=d;best=o;bw=Math.max(o.width,o.cls==='main'?6:5);}
+    }
+    if(!best||bd>9) return null;
+    const s=closestS(best.path,x,z), p=samplePath(best.path,s,false);
+    if(bd<=bw/2+1.5) return {x,z,tx:null,tz:null,w:bw,rx:p.tx,rz:p.tz};
+    return {x:p.x,z:p.z,tx:p.tx,tz:p.tz,w:bw,rx:p.tx,rz:p.tz};
+}
 function loadChunkCrossings(cx,cz){
     const merger = createMeshMerger(markMat, false);
     let any=false;
@@ -2203,10 +2401,30 @@ function loadChunkCrossings(cx,cz){
             const edges=[[0,1,it.w2,it.dx2,it.dz2],[2,3,it.w2,it.dx2,it.dz2],[0,2,it.w1,it.dx1,it.dz1],[1,3,it.w1,it.dx1,it.dz1]];
             for(const [a,b,w,tx,tz] of edges){
                 const mx=(c[a][0]+c[b][0])/2, mz=(c[a][1]+c[b][1])/2;
-                if(mx<DIST_MIN_X+cx*CHUNK_SIZE||mx>=DIST_MIN_X+(cx+1)*CHUNK_SIZE) continue;
-                if(mz<DIST_MIN_Z+cz*CHUNK_SIZE||mz>=DIST_MIN_Z+(cz+1)*CHUNK_SIZE) continue;
-                if(circleHitsBuilding({x:mx,z:mz},1.5)) continue;
-                drawCrosswalk(merger, mx, mz, tx, tz, w);
+                const sn=snapZebraToRoad(mx,mz);
+                if(!sn) continue;
+                const sx=sn.x, sz=sn.z;
+                if(roadClearance(sx,sz)>2.5) continue; // v33: лишних зебр вне дороги нет
+                if(sx<DIST_MIN_X+cx*CHUNK_SIZE||sx>=DIST_MIN_X+(cx+1)*CHUNK_SIZE) continue;
+                if(sz<DIST_MIN_Z+cz*CHUNK_SIZE||sz>=DIST_MIN_Z+(cz+1)*CHUNK_SIZE) continue;
+                if(circleHitsBuilding({x:sx,z:sz},1.5)) continue;
+                // Торец Т-пересечения: рядом нет второй дороги — зебру не рисуем
+                let nc=0;
+                for(const st of queryStreets(sx,sz,8)){
+                    if(st.cls!=='main'&&st.cls!=='service') continue;
+                    if(st.bridge) continue;
+                    const bb=st.bbox;
+                    if(sx<bb.minX-8||sx>bb.maxX+8||sz<bb.minZ-8||sz>bb.maxZ+8) continue;
+                    const effW=Math.max(st.width,st.cls==='main'?6:5);
+                    if(distanceToPath(st.path,sx,sz)<effW/2+4){ nc++; if(nc>=2) break; }
+                }
+                if(nc<2) continue;
+                
+                let zdup=false;
+                for(const q of drawnZM.arr){ if(Math.hypot(q[0]-sx,q[1]-sz)<6){zdup=true;break;} }
+                if(zdup) continue;
+                drawnZM.arr.push([sx,sz]);
+                drawCrosswalk(merger, sx, sz, sn.tx!==null?sn.tx:tx, sn.tz!==null?sn.tz:tz, w);
                 any=true;
             }
         }
@@ -2223,21 +2441,25 @@ function loadChunkCrossings(cx,cz){
             if(Math.hypot(it.x-c.x,it.z-c.z)<7){ dup=true; break; }
         }
         if(dup) continue;
+        const sn2=snapZebraToRoad(c.x,c.z);
+        if(!sn2) continue;
+        if(circleHitsBuilding({x:sn2.x,z:sn2.z},1.5)) continue;
         let tx,tz,width;
-        if(c.t){
-            tx=c.t[0]; tz=c.t[1]; width=c.w;
-        }else{
-            let best=null, bestD=Infinity;
-            for(const st of MAIN_STREETS){
-                const d = distanceToPath(st.path, c.x, c.z);
-                if(d<bestD){ bestD=d; best=st; }
-            }
-            if(!best || bestD>8) continue;
-            const s = closestS(best.path, c.x, c.z);
-            const p = samplePath(best.path, s, false);
-            tx=p.tx; tz=p.tz; width=best.width;
+        if(c.t && sn2.tx===null){
+            const dot=Math.abs(sn2.rx*c.t[0]+sn2.rz*c.t[1]);
+            const ang=Math.acos(Math.max(-1,Math.min(1,dot)))*180/Math.PI;
+            const aa=ang%90, skew=Math.min(aa,90-aa);
+            if(skew>12){ tx=sn2.rx; tz=sn2.rz; width=sn2.w; }
+            else { tx=c.t[0]; tz=c.t[1]; width=c.w; }
         }
-        drawCrosswalk(merger, c.x, c.z, tx, tz, width);
+        else if(sn2.tx!==null){ tx=sn2.tx; tz=sn2.tz; width=sn2.w; }
+        else continue;
+        
+        let zdup2=false;
+        for(const q of drawnZM.arr){ if(Math.hypot(q[0]-sn2.x,q[1]-sn2.z)<6){zdup2=true;break;} }
+        if(zdup2) continue;
+        drawnZM.arr.push([sn2.x,sn2.z]);
+        drawCrosswalk(merger, sn2.x, sn2.z, tx, tz, width);
         any=true;
     }
     }
@@ -2308,7 +2530,8 @@ function createTreeMesh(x,z){
 
 function nearestMainStreetWidth(x,z){
     let best=null, bestD=Infinity;
-    for(const st of MAIN_STREETS){
+    for(const st of queryStreets(x,z,30)){
+        if(st.cls!='main') continue;
         const bb=st.bbox;
         if(x<bb.minX-30||x>bb.maxX+30||z<bb.minZ-30||z>bb.maxZ+30) continue;
         const d = distanceToPath(st.path, x, z);
@@ -2414,7 +2637,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             const it = INTERSECTIONS[ii];
             // перпендикуляры к направлениям дорог
             const px1=-it.dz1, pz1=it.dx1, px2=-it.dz2, pz2=it.dx2;
-            const o1=it.w1/2+2.0, o2=it.w2/2+2.0;
+            const o1=it.w1/2+2.6, o2=it.w2/2+2.6; // v27: светофоры строго вне полотна
             const corners=[
                 [it.x+px1*o1+px2*o2, it.z+pz1*o1+pz2*o2],
                 [it.x+px1*o1-px2*o2, it.z+pz1*o1-pz2*o2],
@@ -2460,7 +2683,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
                     if(!withinDistrict(cxp,czp,4)) continue;
                     if(circleHitsBuilding({x:cxp,z:czp},0.9)) continue;
                     if(archFloorAt(cxp,czp)!==null) continue;
-                    if(tooCloseToAnyStreet(cxp,czp,1.0,null)) continue;
+                    if(tooCloseToAnyStreet(cxp,czp,1.5,null)) continue; // v27
                     if(placed.some(p=>Math.hypot(p[0]-cxp,p[1]-czp)<4)) continue;
                     placed.push([cxp,czp,a]);
                     break;
@@ -2473,13 +2696,34 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
         }
     }
 
+    for(const st of STREETS){
+        if(st.name!=='вулиця Відважних'||st.bridge) continue;
+        const bb=st.bbox;
+        if(bb.maxX<x0-30||bb.minX>x1+30||bb.maxZ<z0-30||bb.minZ>z1+30) continue;
+        const halfW=Math.max(st.width,6)/2;
+        const nAv=Math.max(1,Math.floor(st.path.total/25));
+        for(let k=0;k<=nAv;k++){
+            const s=(k+0.5)*st.path.total/Math.max(1,nAv);
+            const pp=samplePath(st.path,s,false);
+            for(const sd of [1,-1]){
+                const tx2=pp.x+(-pp.tz)*sd*(halfW+2.5), tz2=pp.z+pp.tx*sd*(halfW+2.5);
+                if(tx2<x0||tx2>=x1||tz2<z0||tz2>=z1) continue;
+                if(!withinDistrict(tx2,tz2,4)) continue;
+                if(tooCloseToAnyStreet(tx2,tz2,1.2,null)) continue;
+                if(circleHitsBuilding({x:tx2,z:tz2},1.0)) continue;
+                if(archFloorAt(tx2,tz2)!==null) continue;
+                if(nearTreePoint(tx2,tz2,7)) continue;
+                treeList.push(treeParams(tx2,tz2));
+            }
+        }
+    }
     const treeIdx = treesByChunk.get(chunkKey);
     if(treeIdx){
         for(const ti of treeIdx){
             const t = TREE_POINTS[ti];
             // Финальная проверка в момент загрузки чанка: дерево не должно
             // оказаться на полотне НИКАКОЙ дороги (включая пересекающую).
-            if(tooCloseToAnyStreet(t.x,t.z,1.2,null)) continue;
+            if(tooCloseToAnyStreet(t.x,t.z,1.8,null)) continue;
             if(circleHitsBuilding({x:t.x,z:t.z},1.0)) continue;
             treeList.push(treeParams(t.x,t.z));
         }
@@ -2493,7 +2737,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
         const placedHere=[];
         function putTree(tx,tz){
             if(!withinDistrict(tx,tz,4)) return;
-            if(tooCloseToAnyStreet(tx,tz,1.2,null)) return;
+            if(tooCloseToAnyStreet(tx,tz,1.8,null)) return;
             if(circleHitsBuilding({x:tx,z:tz},1.0)) return;
             if(archFloorAt(tx,tz)!==null) return;
             // У арок не кучкуем: ни к уличным деревьям, ни друг к другу
@@ -2541,7 +2785,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             for(const tt of which){
                 const mx=p1[0]+(p2[0]-p1[0])*tt, mz=p1[1]+(p2[1]-p1[1])*tt;
                 let best=null, bd=Infinity, bw=6;
-                for(const st of STREETS){
+                for(const st of queryStreets(mx,mz,30)){
                     if(st.cls!=='main'&&st.cls!=='service') continue;
                     const bb=st.bbox;
                     if(mx<bb.minX-30||mx>bb.maxX+30||mz<bb.minZ-30||mz>bb.maxZ+30) continue;
@@ -2593,18 +2837,121 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
     return any ? group : null;
 }
 
-/* ---- припаркованные авто: 3 InstancedMesh на чанк + статичные коллайдеры ---- */
+/* ---- припаркованные: та же геометрия, что у игрока (carBodyGeo/carDarkGeo),
+   2 InstancedMesh на чанк + статичные коллайдеры ---- */
 const parkedByChunk = new Map();
-const PARKED_COLORS = [0xb8392e,0x2e5fa3,0xd8d8d8,0x232323,0x8a8d90,0x2e7d4f,0xc7a437,0x6a3fa0,0x7a2e5f];
-const parkedBodyGeo = new THREE.BoxGeometry(1.68,0.62,2.96);
-parkedBodyGeo.translate(0,0.62,0); parkedBodyGeo.userData.shared=true;
-const parkedCabinGeo = new THREE.BoxGeometry(1.28,0.5,1.5);
-parkedCabinGeo.translate(0,1.18,-0.18); parkedCabinGeo.userData.shared=true;
-const parkedWheelGeo = new THREE.CylinderGeometry(0.28,0.28,0.2,10);
-parkedWheelGeo.rotateZ(Math.PI/2); parkedWheelGeo.userData.shared=true;
+const moversByChunk = new Map(); // v23: едущие машинки чанка
+const PARKED_COLORS = [0xd0342c,0x2456d8,0xffb300,0x8a2be2,0x00a8b5,0xf2f2f2,0xff5c8a,0xff6a00,0xd80073];
 const parkedBodyMat = new THREE.MeshLambertMaterial({ color:0xffffff });
-const parkedDarkMat = new THREE.MeshLambertMaterial({ color:0x181c20 });
-const _pkP = new THREE.Vector3(), _pkQ = new THREE.Quaternion(), _pkS = new THREE.Vector3(1,1,1), _pkE = new THREE.Euler();
+const _pkP = new THREE.Vector3(), _pkQ = new THREE.Quaternion(), _pkS = new THREE.Vector3(1,1,1), _pkE = new THREE.Euler(), _pkM = new THREE.Matrix4();
+/* v22: точка стоит на чужой проезжей части — парковка поперёк чужой дороги. */
+function spotOnOtherRoad(px,pz,exclude){
+    for(const o of queryStreets(px,pz,10)){
+        if(o===exclude||o.bridge) continue;
+        if(o.cls!=='main'&&o.cls!=='service') continue;
+        const obb=o.bbox;
+        if(px<obb.minX||px>obb.maxX||pz<obb.minZ||pz>obb.maxZ) continue;
+        const ew=Math.max(o.width,o.cls==='main'?6:5);
+        if(distanceToPath(o.path,px,pz)<ew/2+1.2) return true;
+    }
+    return false;
+}
+/* v23: поза едущей машинки чанка + покадровое обновление. */
+function moverPose(r,dt){
+    const p=samplePath(r.street.path,r.s,false);
+    const rx=-p.tz, rz=p.tx;
+    const mag=laneOffsetMagnitude(r.street)*r.dir;
+    if(dt){ const k=Math.max(0,1-1.5*dt); r.ox=(r.ox||0)*k; r.oz=(r.oz||0)*k; }
+    const x=p.x+rx*mag+(r.ox||0), z=p.z+rz*mag+(r.oz||0);
+    const heading=Math.atan2(p.tx*r.dir,p.tz*r.dir);
+    const fx=Math.sin(heading), fz=Math.cos(heading);
+    const fY=computeDrivingY(x+fx*1.48,z+fz*1.48,heading), bY=computeDrivingY(x-fx*1.48,z-fz*1.48,heading);
+    const pitch=-Math.atan2(fY-bY,2.96);
+    const y=computeDrivingY(x,z,heading);
+    r.x=x; r.z=z; r.y=y;
+    _pkE.set(pitch,heading,0,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(x,y,z); _pkS.set(1,1,1);
+    _pkM.compose(_pkP,_pkQ,_pkS);
+}
+function updateChunkMovers(dt){
+    const ppx=playerCar.position.x, ppz=playerCar.position.z;
+    for(const entry of moversByChunk){
+        const ckey=entry[0], recs=entry[1];
+        const parkArr=parkedByChunk.get(ckey);
+        for(let ri=recs.length-1;ri>=0;ri--){
+            const r=recs[ri];
+            r.s+=r.speed*r.dir*dt;
+            const tot=r.street.path.total;
+            if(r.s<0){r.s=0; if(!r.street.oneWay) r.dir=1;}
+            else if(r.s>tot){r.s=tot; if(!r.street.oneWay) r.dir=-1;}
+            moverPose(r,dt);
+            const dx=r.x-ppx, dz=r.z-ppz, rr=2.4, q=dx*dx+dz*dz;
+            if(q<rr*rr&&q>1e-6){
+                const dd=Math.sqrt(q), push=(rr-dd)*0.9;
+                r.ox=Math.max(-8,Math.min(8,(r.ox||0)+dx/dd*push));
+                r.oz=Math.max(-8,Math.min(8,(r.oz||0)+dz/dd*push));
+                playerCar.position.x=ppx-dx/dd*rr;
+                playerCar.position.z=ppz-dz/dd*rr;
+                playerSpeed*=0.5;
+                if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); }
+                moverPose(r,0);
+            }
+            // v24: выбили на тротуар — останавливается
+            if(!isOnRoad(r.x,r.z)&&(r.convT===undefined||performance.now()/1000-r.convT>1.5)){
+                const p0=samplePath(r.street.path,r.s,false);
+                const heading=Math.atan2(p0.tx*r.dir,p0.tz*r.dir);
+                const fx=Math.sin(heading), fz=Math.cos(heading);
+                const pitch=-Math.atan2(getRoadY(r.x+fx*1.2,r.z+fz*1.2)-getRoadY(r.x-fx*1.2,r.z-fz*1.2),2.4);
+                hideInstance(r.bodyIM,r.darkIM,r.iid);
+                _pkE.set(pitch,heading,0,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(r.x,r.y,r.z); _pkS.set(1,1,1);
+                _pkM.compose(_pkP,_pkQ,_pkS);
+                r.bodyIM.setMatrixAt(r.iid,_pkM); r.darkIM.setMatrixAt(r.iid,_pkM);
+                r.bodyIM.instanceMatrix.needsUpdate=true; r.darkIM.instanceMatrix.needsUpdate=true;
+                if(parkArr) parkArr.push({x:r.x,z:r.z,x0:r.x,z0:r.z,y:r.y,facing:heading,pitch,bodyIM:r.bodyIM,darkIM:r.darkIM,iid:r.iid,ck:ckey,convT:performance.now()/1000});
+                recs.splice(ri,1);
+                continue;
+            }
+            r.bodyIM.setMatrixAt(r.iid,_pkM);
+            r.darkIM.setMatrixAt(r.iid,_pkM);
+        }
+        if(recs.length){
+            recs[0].bodyIM.instanceMatrix.needsUpdate=true;
+            recs[0].darkIM.instanceMatrix.needsUpdate=true;
+        }
+    }
+}
+/* v24: зазор до проезжей части (<0 внутри). Парковка только вне дороги. */
+function roadClearance(x,z){
+    let best=Infinity;
+    for(const o of queryStreets(x,z,12)){
+        if(o.bridge) continue;
+        if(o.cls!=='main'&&o.cls!=='service') continue;
+        const obb=o.bbox;
+        if(x<obb.minX||x>obb.maxX||z<obb.minZ||z>obb.maxZ) continue;
+        const ew=Math.max(o.width,o.cls==='main'?6:5);
+        const d=distanceToPath(o.path,x,z)-ew/2;
+        if(d<best) best=d;
+    }
+    return best;
+}
+function isOnRoad(x,z){ return roadClearance(x,z)<-0.3; }
+function nearestRoadProject(x,z){
+    let best=null,bd=Infinity;
+    for(const o of queryStreets(x,z,30)){
+        if(o.cls!=='main'&&o.cls!=='service') continue;
+        if(o.bridge) continue;
+        const d=distanceToPath(o.path,x,z);
+        if(d<bd){bd=d;best=o;}
+    }
+    if(!best) return null;
+    return {street:best,s:closestS(best.path,x,z)};
+}
+// v28: прячем ОБА инстанса (кузов+тёмный), иначе остаются колёса-фантомы
+function hideInstance(bodyIM,darkIM,iid){
+    _pkP.set(0,-100,0); _pkQ.identity(); _pkS.set(0.001,0.001,0.001);
+    _pkM.compose(_pkP,_pkQ,_pkS);
+    bodyIM.setMatrixAt(iid,_pkM); bodyIM.instanceMatrix.needsUpdate=true;
+    darkIM.setMatrixAt(iid,_pkM); darkIM.instanceMatrix.needsUpdate=true;
+}
 function loadChunkParked(cx,cz,chunkKey){
     const group = new THREE.Group();
     const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
@@ -2625,42 +2972,144 @@ function loadChunkParked(cx,cz,chunkKey){
             const px=p.x+(-p.tz)*side*(halfW+1.7), pz=p.z+p.tx*side*(halfW+1.7);
             if(circleHitsBuilding({x:px,z:pz},2.2)) continue;
             if(archFloorAt(px,pz)!==null) continue;
+            const onRoadCand=roadClearance(px,pz)<0.6;
+            if(!onRoadCand){
+                const _fc=Math.atan2(p.tx,p.tz)+(side<0?Math.PI:0);
+                const _fx=Math.sin(_fc), _fz=Math.cos(_fc);
+                if(roadClearance(px+_fx*2.3,pz+_fz*2.3)<0.3||roadClearance(px-_fx*2.3,pz-_fz*2.3)<0.3) continue; }
+            if(Math.hypot(px-playerCar.position.x,pz-playerCar.position.z)<4) continue;
             let bad=false;
+            if(!onRoadCand){
             for(const it of INTERSECTIONS){
-                if(Math.abs(it.x-px)>10||Math.abs(it.z-pz)>10) continue;
-                if(Math.hypot(it.x-px,it.z-pz)<9){bad=true;break;}
+                if(Math.abs(it.x-px)>14||Math.abs(it.z-pz)>14) continue;
+                if(Math.hypot(it.x-px,it.z-pz)<14){bad=true;break;}
             }
+            // У светофоров и переходов стоять запрещено
+            if(!bad) for(const sg of OSM_DATA.signals){
+                if(Math.abs(sg[0]-px)>12||Math.abs(sg[1]-pz)>12) continue;
+                if(Math.hypot(sg[0]-px,sg[1]-pz)<12){bad=true;break;}
+            }
+            if(!bad) for(const cr of OSM_DATA.crossings){
+                if(Math.abs(cr.x-px)>8||Math.abs(cr.z-pz)>8) continue;
+                if(Math.hypot(cr.x-px,cr.z-pz)<8){bad=true;break;}
+            }
+            } // v26: на дороге проверки стоянки не нужны — там едущий
             if(bad) continue;
-            spots.push({x:px,z:pz,y:getTerrainY(px,pz)+0.06,facing:Math.atan2(p.tx,p.tz)+(side<0?Math.PI:0)});
-            if(spots.length>=22) break;
+            // Не в дереве/светофоре (они грузятся раньше в том же чанке)
+            let clash=false;
+            for(const d of destructibles){
+                if(d.chunkKey!==chunkKey) continue;
+                if(d.kind!=='tree'&&d.kind!=='light') continue;
+                if(Math.hypot(d.x-px,d.z-pz)<3){clash=true;break;}
+            }
+            if(clash) continue;
+            let tooClose=false;
+            for(const q of spots){ if(Math.hypot(q.x-px,q.z-pz)<4.2){tooClose=true;break;} }
+            if(!tooClose){
+                const _pc=chunkOf(px,pz);
+                for(let ax=-1;ax<=1&&!tooClose;ax++)for(let az=-1;az<=1&&!tooClose;az++){
+                    const arr=parkedByChunk.get(chunkKeyOf(_pc[0]+ax,_pc[1]+az));
+                    if(!arr)continue;
+                    for(const e of arr){ if(Math.hypot(e.x-px,e.z-pz)<4.2){tooClose=true;break;} }
+                }
+            }
+            if(tooClose) continue;
+            // v26: на дороге — сразу в полосу и ехать (см. onRoadCand): парковка только вне проезжей части
+            const y0=getRoadY(px,pz)+0.06;
+            const fx=Math.sin(Math.atan2(p.tx,p.tz)+(side<0?Math.PI:0)), fz=Math.cos(Math.atan2(p.tx,p.tz)+(side<0?Math.PI:0));
+            const pitch=-Math.atan2(getRoadY(px+fx*1.2,pz+fz*1.2)-getRoadY(px-fx*1.2,pz-fz*1.2),2.4);
+            spots.push({x:px,z:pz,y:y0,facing:Math.atan2(p.tx,p.tz)+(side<0?Math.PI:0),pitch,street:st,s:s,dir:(side<0?-1:1),onRoad:onRoadCand});
+            if(spots.length>=10) break;
         }
-        if(spots.length>=22) break;
+        if(spots.length>=30) break;
     }
     if(!spots.length) return null;
-    const nS=spots.length;
-    const bodyIM=new THREE.InstancedMesh(parkedBodyGeo,parkedBodyMat,nS);
-    const cabinIM=new THREE.InstancedMesh(parkedCabinGeo,parkedDarkMat,nS);
-    const wheelIM=new THREE.InstancedMesh(parkedWheelGeo,parkedDarkMat,nS*4);
-    bodyIM.frustumCulled=false; cabinIM.frustumCulled=false; wheelIM.frustumCulled=false;
-    const offs=[[-0.86,0.28,-1.0],[0.86,0.28,-1.0],[-0.86,0.28,1.0],[0.86,0.28,1.0]];
+    const parkSpots=spots.filter((c,i)=>i%2===0&&!c.onRoad); // v26: стоящие только вне дороги
+    const nS=parkSpots.length;
+    const bodyIM=new THREE.InstancedMesh(carBodyGeo,parkedBodyMat,nS);
+    const darkIM=new THREE.InstancedMesh(carDarkGeo,carDarkMat,nS);
+    carBodyGeo.userData.shared=true; carDarkGeo.userData.shared=true;
+    bodyIM.frustumCulled=false; darkIM.frustumCulled=false;
     const ncol=PARKED_COLORS.length;
-    spots.forEach((sp,idx)=>{
-        _pkE.set(0,sp.facing,0); _pkQ.setFromEuler(_pkE);
+    parkSpots.forEach((sp,idx)=>{
+        _pkE.set(sp.pitch||0,sp.facing,0,'YXZ'); _pkQ.setFromEuler(_pkE);
         _pkP.set(sp.x,sp.y,sp.z); _pkS.set(1,1,1);
         const base=new THREE.Matrix4().compose(_pkP,_pkQ,_pkS);
         bodyIM.setMatrixAt(idx,base);
         bodyIM.setColorAt(idx,new THREE.Color(PARKED_COLORS[(((idx*7+cx*3+cz)%ncol)+ncol)%ncol]));
-        cabinIM.setMatrixAt(idx,base);
-        offs.forEach((o,wi)=>{
-            _pkP.set(o[0],o[1],o[2]).applyEuler(_pkE); _pkP.x+=sp.x; _pkP.y+=sp.y; _pkP.z+=sp.z;
-            wheelIM.setMatrixAt(idx*4+wi,new THREE.Matrix4().compose(_pkP,_pkQ,_pkS));
-        });
+        darkIM.setMatrixAt(idx,base);
     });
-    bodyIM.instanceMatrix.needsUpdate=true; cabinIM.instanceMatrix.needsUpdate=true; wheelIM.instanceMatrix.needsUpdate=true;
+    bodyIM.instanceMatrix.needsUpdate=true; darkIM.instanceMatrix.needsUpdate=true;
     if(bodyIM.instanceColor) bodyIM.instanceColor.needsUpdate=true;
-    group.add(bodyIM); group.add(cabinIM); group.add(wheelIM);
-    parkedByChunk.set(chunkKey,spots.map(s=>({x:s.x,z:s.z})));
+    group.add(bodyIM); group.add(darkIM);
+    parkedByChunk.set(chunkKey,parkSpots.map((s,i)=>({x:s.x,z:s.z,x0:s.x,z0:s.z,y:s.y,facing:s.facing,pitch:s.pitch||0,bodyIM,darkIM,iid:i,ck:chunkKey})));
+    // v23: нечётные кандидаты — едущие по полосе (инстансинг, матрицы каждый кадр)
+    const mvCands=spots.filter((c,i)=>(i%2===1||c.onRoad)&&c.street.path.total>=25); // v27: всё с дороги — едет
+    if(mvCands.length){
+        const mBodyIM=new THREE.InstancedMesh(carBodyGeo,parkedBodyMat,mvCands.length);
+        const mDarkIM=new THREE.InstancedMesh(carDarkGeo,carDarkMat,mvCands.length);
+        mBodyIM.frustumCulled=false; mDarkIM.frustumCulled=false;
+        const recs=mvCands.map((c)=>({street:c.street,s:c.s,dir:c.dir,speed:7+Math.random()*3,bodyIM:mBodyIM,darkIM:mDarkIM,iid:0,x:c.x,z:c.z,y:c.y,ck:chunkKey,ox:0,oz:0}));
+        recs.forEach((r,idx)=>{
+            r.iid=idx; moverPose(r);
+            mBodyIM.setMatrixAt(idx,_pkM); mDarkIM.setMatrixAt(idx,_pkM);
+            mBodyIM.setColorAt(idx,new THREE.Color(PARKED_COLORS[(((idx*5+cx*3+cz*7)%ncol)+ncol)%ncol]));
+        });
+        mBodyIM.instanceMatrix.needsUpdate=true; mDarkIM.instanceMatrix.needsUpdate=true;
+        if(mBodyIM.instanceColor) mBodyIM.instanceColor.needsUpdate=true;
+        group.add(mBodyIM); group.add(mDarkIM);
+        moversByChunk.set(chunkKey,recs);
+    }
     return group;
+}
+function collideParked(px,pz,radius){
+    const pc=chunkOf(px,pz);
+    for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+        const arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
+        if(!arr) continue;
+        for(const c of arr){
+            const ddx=px-c.x, ddz=pz-c.z, rr=radius+1.15, q=ddx*ddx+ddz*ddz;
+            if(q<rr*rr&&q>1e-6) return {c, ddx, ddz, rr, q};
+        }
+    }
+    return null;
+}
+function nudgeParked(hit){
+    const c=hit.c, dd=Math.sqrt(hit.q);
+    let nx=c.x+hit.ddx/dd*0.35, nz=c.z+hit.ddz/dd*0.35;
+    const ox=nx-c.x0, oz=nz-c.z0, ol=Math.hypot(ox,oz);
+    if(ol>2.5){ nx=c.x0+ox/ol*2.5; nz=c.z0+oz/ol*2.5; } // v28: толкать можно до дороги
+    // v24: выбили на дорогу — начинает ехать
+    if(isOnRoad(nx,nz)&&(c.convT===undefined||performance.now()/1000-c.convT>1.5)){
+        const pr=nearestRoadProject(nx,nz);
+        if(pr){
+            const p0=samplePath(pr.street.path,pr.s,false);
+            const hx=Math.sin(c.facing), hz=Math.cos(c.facing);
+            let dir=1;
+            if(!pr.street.oneWay&&(p0.tx*hx+p0.tz*hz)<0) dir=-1;
+            const mag=laneOffsetMagnitude(pr.street)*dir;
+            const lx=p0.x+(-p0.tz)*mag, lz=p0.z+p0.tx*mag;
+            const arr=parkedByChunk.get(c.ck);
+            if(arr){ const ix=arr.indexOf(c); if(ix>=0) arr.splice(ix,1); }
+            hideInstance(c.bodyIM,c.darkIM,c.iid);
+            let marr=moversByChunk.get(c.ck);
+            if(!marr){ marr=[]; moversByChunk.set(c.ck,marr); }
+            const y=computeDrivingY(nx,nz,c.facing);
+            marr.push({street:pr.street,s:pr.s,dir,speed:8,bodyIM:c.bodyIM,darkIM:c.darkIM,iid:c.iid,ox:nx-lx,oz:nz-lz,x:nx,z:nz,y,ck:c.ck,convT:performance.now()/1000});
+            const r2=marr[marr.length-1];
+            moverPose(r2,0);
+            c.bodyIM.setMatrixAt(c.iid,_pkM); c.darkIM.setMatrixAt(c.iid,_pkM);
+            c.bodyIM.instanceMatrix.needsUpdate=true; c.darkIM.instanceMatrix.needsUpdate=true;
+            return;
+        }
+    }
+    c.x=nx; c.z=nz;
+    _pkE.set(c.pitch, c.facing, 0, 'YXZ'); _pkQ.setFromEuler(_pkE);
+    _pkP.set(c.x, c.y, c.z); _pkS.set(1,1,1);
+    const m=new THREE.Matrix4().compose(_pkP,_pkQ,_pkS);
+    c.bodyIM.setMatrixAt(c.iid, m);
+    c.darkIM.setMatrixAt(c.iid, m);
+    c.bodyIM.instanceMatrix.needsUpdate=true; c.darkIM.instanceMatrix.needsUpdate=true;
 }
 
 /* =========================================================
@@ -2746,6 +3195,7 @@ function loadChunk(cx,cz){
     scene.add(group);
 
     const parts = [
+        loadChunkGround(cx,cz),
         loadChunkBuildings(cx,cz),
         loadChunkRoads(cx,cz),
         loadChunkBridgeExtras(cx,cz),
@@ -2776,11 +3226,13 @@ function unloadChunk(cx,cz){
         if(destructibles[i].chunkKey===key) destructibles.splice(i,1);
     }
     parkedByChunk.delete(key);
+    moversByChunk.delete(key); // v23
 
     loadedChunks.delete(key);
 }
 
 let chunkUpdateTimer = 0;
+let perfT = 0;
 function updateChunkStreaming(dt, force){
     chunkUpdateTimer -= dt;
     if(!force && chunkUpdateTimer>0) return;
@@ -2816,12 +3268,12 @@ function updateDestructibles(dt){
             const _px=(d.mesh?d.mesh.position.x:d.x), _pz=(d.mesh?d.mesh.position.z:d.z);
             const dx=playerCar.position.x-_px, dz=playerCar.position.z-_pz;
             const dist=Math.sqrt(dx*dx+dz*dz);
-            if(dist<d.radius+PLAYER_RADIUS){
+            if(dist<(d.kind==='tree'?0.35:0.3)+1.0){ // v28: бьём по стволу, а не по кроне
                 d.state='falling'; d.timer=0;
                 const awayX=-dx, awayZ=-dz;
                 const len=Math.sqrt(awayX*awayX+awayZ*awayZ)||1;
                 d.fallAxis.set(awayZ/len,0,-awayX/len);
-                playerSpeed*=0.5; score=Math.max(0,score-200);
+                playerSpeed*=0.5; score=Math.max(0,score-200); addWanted(1);
             }
             continue;
         }
@@ -2864,23 +3316,63 @@ function createRoundedBoxMesh(width,height,depth,cornerRadius,material){
     return group;
 }
 
+function mergeGeosColored(parts){
+    // parts: [{geo, color, matrix|null}] -> одна BufferGeometry с цветом
+    let total=0;
+    const items=parts.map(pt=>{
+        let g=pt.geo;
+        if(pt.matrix){ g=g.clone(); g.applyMatrix4(pt.matrix); }
+        if(g.index) g=g.toNonIndexed();
+        total+=g.attributes.position.count;
+        return {g, color:pt.color};
+    });
+    const pos=new Float32Array(total*3), nor=new Float32Array(total*3), uv=new Float32Array(total*2), col=new Float32Array(total*3);
+    let o=0;
+    const c=new THREE.Color();
+    for(const it of items){
+        pos.set(it.g.attributes.position.array, o*3);
+        nor.set(it.g.attributes.normal.array, o*3);
+        if(it.g.attributes.uv) uv.set(it.g.attributes.uv.array, o*2);
+        if(it.color!==undefined&&it.color!==null) c.set(it.color); else c.setRGB(1,1,1);
+        for(let k=0;k<it.g.attributes.position.count;k++){ col[(o+k)*3]=c.r; col[(o+k)*3+1]=c.g; col[(o+k)*3+2]=c.b; }
+        o+=it.g.attributes.position.count;
+    }
+    const out=new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(pos,3));
+    out.setAttribute('normal', new THREE.BufferAttribute(nor,3));
+    out.setAttribute('uv', new THREE.BufferAttribute(uv,2));
+    out.setAttribute('color', new THREE.BufferAttribute(col,3));
+    return out;
+}
+function collectPartGeos(group, color){
+    const out=[];
+    group.updateMatrixWorld(true);
+    group.traverse(o=>{ if(o.isMesh) out.push({geo:o.geometry, color, matrix:o.matrixWorld.clone()}); });
+    return out;
+}
+const carDarkMat = new THREE.MeshLambertMaterial({ vertexColors:true });
+const _carGeos = (function(){
+    const s = CAR_SCALE, dummy = new THREE.MeshBasicMaterial();
+    const body = createRoundedBoxMesh(3.3*s,1.15*s,5.8*s,0.5*s, dummy);
+    body.position.y=0.78*s;
+    const cabin = createRoundedBoxMesh(2.5*s,0.95*s,2.9*s,0.4*s, dummy);
+    cabin.position.set(0,1.48*s,-0.35*s);
+    const wg = new THREE.CylinderGeometry(.55*s,.55*s,.35*s,10);
+    const wheels=[];
+    for(const p of [[-1.7*s,.55*s,-2*s],[1.7*s,.55*s,-2*s],[-1.7*s,.55*s,2*s],[1.7*s,.55*s,2*s]]){
+        wheels.push({geo:wg, color:0x111111, matrix:new THREE.Matrix4().makeRotationZ(Math.PI/2).setPosition(p[0],p[1],p[2])});
+    }
+    return {
+        body: mergeGeosColored(collectPartGeos(body, 0xffffff)),
+        dark: mergeGeosColored(collectPartGeos(cabin, 0x202830).concat(wheels))
+    };
+})();
+const carBodyGeo = _carGeos.body, carDarkGeo = _carGeos.dark;
 function createCar(color){
     const group = new THREE.Group();
     group.userData.terrainVehicle = true;
-    const s = CAR_SCALE;
-    const body = createRoundedBoxMesh(3.3*s,1.15*s,5.8*s,0.5*s, new THREE.MeshLambertMaterial({ color }));
-    body.position.y=0.78*s; group.add(body);
-    const cabin = createRoundedBoxMesh(2.5*s,0.95*s,2.9*s,0.4*s, new THREE.MeshLambertMaterial({ color:0x202830 }));
-    cabin.position.set(0,1.48*s,-0.35*s); group.add(cabin);
-    const wheelGeometry = new THREE.CylinderGeometry(.55*s,.55*s,.35*s,10);
-    const wheelMaterial = new THREE.MeshLambertMaterial({ color:0x111111 });
-    const wheelPositions=[[-1.7*s,.55*s,-2*s],[1.7*s,.55*s,-2*s],[-1.7*s,.55*s,2*s],[1.7*s,.55*s,2*s]];
-    for(const p of wheelPositions){
-        const wheel = new THREE.Mesh(wheelGeometry, wheelMaterial);
-        wheel.rotation.z=Math.PI/2;
-        wheel.position.set(p[0],p[1],p[2]);
-        group.add(wheel);
-    }
+    group.add(new THREE.Mesh(carBodyGeo, new THREE.MeshLambertMaterial({ color })));
+    group.add(new THREE.Mesh(carDarkGeo, carDarkMat));
     scene.add(group);
     return group;
 }
@@ -2942,7 +3434,7 @@ function placeTrafficCarOnStreet(car, street, s, direction){
 
 function createTraffic(){
     for(let i=0;i<TRAFFIC_COUNT;i++){
-        const car = createCar([0xc62828,0xf9a825,0xeeeeee,0x43a047,0x8e24aa,0xfb8c00][i%6]);
+        const car = createCar([0xc62828,0xf9a825,0xf2f2f2,0x00a8b5,0x8e24aa,0xfb8c00][i%6]);
         const spot = findClearSpawnWeighted(TRAFFIC_RADIUS, 90);
         if(!spot) continue;
         const direction = spot.street.oneWay ? 1 : (Math.random()<0.5?1:-1);
@@ -2954,7 +3446,7 @@ function createTraffic(){
 function carDistanceTo(x1,z1,x2,z2){ const dx=x1-x2,dz=z1-z2; return Math.sqrt(dx*dx+dz*dz); }
 
 function updateTrafficTerrain(car,dt){
-    const sd=2.2, angle=car.rotation.y;
+    const sd=1.48, angle=car.rotation.y;
     const frontX=car.position.x+Math.sin(angle)*sd, frontZ=car.position.z+Math.cos(angle)*sd;
     const backX=car.position.x-Math.sin(angle)*sd, backZ=car.position.z-Math.cos(angle)*sd;
     const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
@@ -2967,28 +3459,68 @@ function updateTrafficTerrain(car,dt){
 function updateTrafficCar(car,dt){
     let street = car.userData.street, path=street.path;
     let dir = car.userData.direction;
+    const idleHold=Math.abs(playerSpeed)<0.5&&carDistanceTo(playerCar.position.x,playerCar.position.z,car.position.x,car.position.z)<9;
+    const snap={st:street,s:car.userData.s,dir:dir};
     car.userData.s += car.userData.speed*dir*dt;
+    // v30b: стена впереди по полосе — считаем концом улицы
+    if(car.userData.s>=0&&car.userData.s<=path.total){
+        const _pp=samplePath(path,car.userData.s,false);
+        const _mg=laneOffsetMagnitude(street)*dir;
+        if(circleHitsBuilding({x:_pp.x+(-_pp.tz)*_mg,z:_pp.z+_pp.tx*_mg},BODY_RADIUS)) car.userData.s=dir>0?path.total+1:-1;
+    }
     if(car.userData.s<0 || car.userData.s>path.total){
         const end=car.userData.s<0?0:1;
         const links=streetLinks(street,end);
         if(links.length){
-            car.userData.street=links[0].st;
-            car.userData.direction=links[0].dir;
-            car.userData.s=links[0].s;
-            street=car.userData.street; path=street.path; dir=links[0].dir;
+            let order=links.slice();
+            if(order.length>1&&order[0].st._idx===car.userData.prevStIdx) order.push(order.shift());
+            let li=null;
+            for(const cand of order){
+                const _q=samplePath(cand.st.path,cand.s,false);
+                const _m=laneOffsetMagnitude(cand.st)*cand.dir;
+                if(!circleHitsBuilding({x:_q.x+(-_q.tz)*_m,z:_q.z+_q.tx*_m},BODY_RADIUS)){ li=cand; break; }
+            }
+            car.userData.prevStIdx=street._idx;
+            if(li){
+                car.userData.street=li.st;
+                car.userData.direction=li.dir;
+                car.userData.s=li.s;
+                street=car.userData.street; path=street.path; dir=li.dir;
+            }else{
+                if(car.userData.s<0){ car.userData.s=0; if(!street.oneWay) dir=car.userData.direction=1; }
+                else{ car.userData.s=path.total; if(!street.oneWay) dir=car.userData.direction=-1; }
+            }
         }else{
             if(car.userData.s<0){ car.userData.s=0; if(!street.oneWay) dir=car.userData.direction=1; }
             else{ car.userData.s=path.total; if(!street.oneWay) dir=car.userData.direction=-1; }
         }
     }
 
+    street=car.userData.street; path=street.path; dir=car.userData.direction; // v30c
     const p = samplePath(path, car.userData.s, false);
     const rx=-p.tz, rz=p.tx;
     const mag = laneOffsetMagnitude(street)*dir;
     const targetX=p.x+rx*mag, targetZ=p.z+rz*mag;
 
-    moveWithBuildingCollision(car, targetX-car.position.x, targetZ-car.position.z, BODY_RADIUS);
+    // v30: s не убегает от позиции — иначе телепорты/невидимки на стыках
+    const tdx=targetX-car.position.x, tdz=targetZ-car.position.z;
+    if(Math.hypot(tdx,tdz)>25){ car.userData.street=snap.st; car.userData.direction=snap.dir; car.userData.s=snap.s; }
+    else{
+    let tdx2=tdx, tdz2=tdz;
+    { const sm=car.userData.speed*dt*2+0.5, fd=Math.hypot(tdx,tdz); if(fd>sm){ tdx2=tdx/fd*sm; tdz2=tdz/fd*sm; } }
+    const ox0=car.position.x, oz0=car.position.z;
+    let tok=moveWithBuildingCollision(car,tdx2,tdz2,BODY_RADIUS);
+    if(!tok) tok=moveWithBuildingCollision(car,-tdz2*.8,tdx2*.8,BODY_RADIUS);
+    if(!tok) tok=moveWithBuildingCollision(car,tdz2*.8,-tdx2*.8,BODY_RADIUS);
+    { const gd=Math.hypot(car.position.x-ox0,car.position.z-oz0), fd0=Math.hypot(tdx,tdz); if(!tok||(fd0>2&&gd<fd0*0.3)) { car.userData.street=snap.st; car.userData.direction=snap.dir; car.userData.s=snap.s; } }
+    if(!tok) tok=moveWithBuildingCollision(car,-tdz*.8,tdx*.8,BODY_RADIUS);
+    if(!tok) tok=moveWithBuildingCollision(car,tdz*.8,-tdx*.8,BODY_RADIUS);
+    if(!tok){ car.userData.street=snap.st; car.userData.direction=snap.dir; car.userData.s=snap.s; }
+    }
     car.rotation.y = Math.atan2(p.tx*dir, p.tz*dir);
+    if(car.userData.lastS===undefined){car.userData.lastS=car.userData.s;car.userData.lastX=car.position.x;car.userData.lastZ=car.position.z;car.userData.stuckT=0;}
+    if(Math.abs(car.userData.s-car.userData.lastS)>2||Math.hypot(car.position.x-car.userData.lastX,car.position.z-car.userData.lastZ)>2){car.userData.lastS=car.userData.s;car.userData.lastX=car.position.x;car.userData.lastZ=car.position.z;car.userData.stuckT=0;}
+    else{car.userData.stuckT=(car.userData.stuckT||0)+dt; if(car.userData.stuckT>4&&!street.oneWay){car.userData.direction=-dir;car.userData.stuckT=0;}}
 
     updateTrafficTerrain(car,dt);
     clampAboveTerrain(car, TRAFFIC_RADIUS, 0.05);
@@ -3026,6 +3558,7 @@ function createPoliceCar(x, z, heading){
     car.rotation.y = heading!==undefined ? heading : Math.PI;
 
     const lightBar = new THREE.Group();
+    lightBar.scale.setScalar(0.671);
     const lightBase = new THREE.Mesh(new THREE.BoxGeometry(1.8,.18,.45), new THREE.MeshLambertMaterial({ color:0x202020 }));
     lightBase.position.y=2.1; lightBar.add(lightBase);
     const redLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0xff0000 }));
@@ -3033,11 +3566,13 @@ function createPoliceCar(x, z, heading){
     const blueLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0x222244 }));
     blueLight.position.set(.48,2.3,0); lightBar.add(blueLight);
     car.add(lightBar);
-    const redPoint = new THREE.PointLight(0xff0000,0,30); redPoint.position.set(-.48,2.3,0); car.add(redPoint);
-    const bluePoint = new THREE.PointLight(0x0066ff,0,30); bluePoint.position.set(.48,2.3,0); car.add(bluePoint);
+    const redPoint = new THREE.PointLight(0xff0000,0,30); redPoint.position.set(-.32,1.54,0); car.add(redPoint);
+    const bluePoint = new THREE.PointLight(0x0066ff,0,30); bluePoint.position.set(.32,1.54,0); car.add(bluePoint);
 
-    const entry = { car, speed:0, redLight, blueLight, redPoint, bluePoint };
+    const entry = { car, speed:0, redLight, blueLight, redPoint, bluePoint,
+        street:null, s:0, dir:1, los:true, losT:0, lastX:x, lastZ:z, stuckT:0, unstuckT:0, roadT:0, prevSt:-1 };
     policeCars.push(entry);
+    const _pr0=policeProjectToRoad(x,z); if(_pr0){ entry.street=_pr0.street; entry.s=_pr0.s; }
     return entry;
 }
 
@@ -3045,13 +3580,13 @@ createPoliceCar(policeStartP.x, policeStartP.z, Math.PI);
 
 function updatePoliceTerrain(p, dt){
     const car = p.car;
-    const sd=2.2, angle=car.rotation.y;
+    const sd=1.48, angle=car.rotation.y;
     const frontX=car.position.x+Math.sin(angle)*sd, frontZ=car.position.z+Math.cos(angle)*sd;
     const backX=car.position.x-Math.sin(angle)*sd, backZ=car.position.z-Math.cos(angle)*sd;
     const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
     const slope=Math.atan2(frontY-backY, sd*2);
     car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, slope, Math.min(1,8*dt));
-    const sideD=1.8;
+    const sideD=1.21;
     const leftX=car.position.x+Math.cos(angle)*sideD, leftZ=car.position.z-Math.sin(angle)*sideD;
     const rightX=car.position.x-Math.cos(angle)*sideD, rightZ=car.position.z+Math.sin(angle)*sideD;
     const leftY=computeDrivingY(leftX,leftZ,angle), rightY=computeDrivingY(rightX,rightZ,angle);
@@ -3061,6 +3596,49 @@ function updatePoliceTerrain(p, dt){
     car.position.y = THREE.MathUtils.lerp(car.position.y, targetY, Math.min(1,12*dt));
 }
 
+function policeProjectToRoad(x,z){
+    let best=null,bd=Infinity;
+    for(const o of queryStreets(x,z,80)){
+        if(o.cls!=='main'&&o.cls!=='service') continue;
+        if(o.bridge) continue;
+        const d=distanceToPath(o.path,x,z);
+        if(d<bd){bd=d;best=o;}
+    }
+    if(!best) return null;
+    return {street:best,s:closestS(best.path,x,z)};
+}
+function policeHasLOS(x1,z1,x2,z2){
+    const dx=x2-x1,dz=z2-z1,dist=Math.sqrt(dx*dx+dz*dz);
+    const n=Math.max(2,Math.min(40,Math.round(dist/15)));
+    for(let i=1;i<n;i++){
+        const tt=i/n;
+        if(circleHitsBuilding({x:x1+dx*tt,z:z1+dz*tt},1.5)) return false;
+    }
+    return true;
+}
+function policeRespawnSpot(px,pz){
+    let fallback=null;
+    for(let i=0;i<40;i++){
+        const spot=findClearSpawn(MAIN_STREETS,POLICE_RADIUS,40);
+        if(!spot) continue;
+        if(!fallback) fallback=spot;
+        const d=carDistanceTo(spot.p.x,spot.p.z,px,pz);
+        if(d>180&&d<320) return spot;
+    }
+    return fallback;
+}
+function policeProjectToRoadWide(x,z){
+    let best=null,bd=Infinity;
+    for(const o of queryStreets(x,z,300)){
+        if(o.cls!=='main'&&o.cls!=='service') continue;
+        if(o.bridge) continue;
+        const d=distanceToPath(o.path,x,z);
+        if(d<bd){bd=d;best=o;}
+    }
+    if(!best) return null;
+    const s=closestS(best.path,x,z), p=samplePath(best.path,s,false);
+    return {x:p.x,z:p.z};
+}
 function updateOnePolice(p, dt){
     const car = p.car;
     const flashTime=performance.now()/1000;
@@ -3070,8 +3648,52 @@ function updateOnePolice(p, dt){
 
     const dx=playerCar.position.x-car.position.x, dz=playerCar.position.z-car.position.z;
     const distance=Math.sqrt(dx*dx+dz*dz);
+    const pursuit=(typeof wanted!=='undefined'&&wanted>=1); // v26: погоня только со звездой
+    if(pursuit&&p.mode!=='chase'){ p.mode='chase'; p.prevSt=-1; p.roadT=0; }
+    if(!pursuit&&p.mode!=='patrol'){ p.mode='patrol'; p.prevSt=-1; p.roadT=0; }
 
-    if(distance<200){
+    // зрение: прямая видимость 2 раза в секунду
+    p.losT-=dt;
+    if(p.losT<=0){ p.losT=0.5; p.los = distance<30 || (distance<600 && policeHasLOS(car.position.x,car.position.z,playerCar.position.x,playerCar.position.z)); }
+
+    // застревание: едем, но стоим
+    const moved=Math.hypot(car.position.x-p.lastX,car.position.z-p.lastZ);
+    const expect=Math.max(0.001,p.speed*dt);
+    if(p.unstuckT>0){ p.unstuckT-=dt; }
+    else if(p.speed>4 && moved<expect*0.3){ p.stuckN=(p.stuckN||0)+1; p.stuckT+=dt;
+        if(p.stuckN>8||p.stuckT>2){ p.unstuckT=1.2; p.stuckT=0; p.stuckN=0; p.street=null; p.roadT=0; p.grind=(p.grind||0)+1; if(p.grind>=3){ p.directT=6; p.grind=0; } } }
+    else { p.stuckT=Math.max(0,p.stuckT-dt); p.stuckN=0; }
+    p.lastX=car.position.x; p.lastZ=car.position.z;
+    p.watchT=(p.watchT||0)+dt; if(p.lastPold===undefined)p.lastPold=distance;
+    if(p.watchT>20){ p.watchT=0;
+        if(p.lastPold-distance<50&&distance>150)p.shuffleLink=true;
+        p.lastPold=distance; }
+
+    // v26: без телепортов — встряли надолго, перевыбираем маршрут
+    if(p.stuckT>8){ p.stuckT=0; p.prevSt=-1; p.roadT=0; }
+
+    // v32b: стоим на месте 12с — сброс с перепроекцией и рывком напрямую
+    p.anchorT=(p.anchorT||0)+dt;
+    {
+        const ax=(p.anchorX!==undefined)?p.anchorX:car.position.x, az=(p.anchorZ!==undefined)?p.anchorZ:car.position.z;
+        const ad=Math.hypot(car.position.x-ax,car.position.z-az);
+        if(ad>(p.anchorR||0)) p.anchorR=ad;
+    }
+    if(p.anchorT>12){
+        p.anchorT=0;
+        if((p.anchorR||0)<25 && distance>100){ p.street=null; p.roadT=0; p.directT=6; p.prevSt=-1; }
+        p.anchorX=car.position.x; p.anchorZ=car.position.z; p.anchorR=0;
+    }
+
+    if(p.unstuckT>0){
+        // манёвр: отъезд назад с поворотом
+        car.rotation.y+=1.8*dt;
+        const mv=p.speed*0.6*dt;
+        moveWithBuildingCollision(car,-Math.sin(car.rotation.y)*mv,-Math.cos(car.rotation.y)*mv,BODY_RADIUS);
+        p.speed=Math.max(6,p.speed-4*dt);
+    }else if(pursuit&&(p.directT>0||p.los||distance<30||(roadClearance(playerCar.position.x,playerCar.position.z)>1.0&&distance<150))){
+        if(p.directT>0)p.directT-=dt; // v26/v29: напрямую только в погоне
+        // игрок в прямой видимости — напрямую
         const targetAngle=Math.atan2(dx,dz);
         let diff=targetAngle-car.rotation.y;
         while(diff>Math.PI) diff-=Math.PI*2;
@@ -3080,17 +3702,150 @@ function updateOnePolice(p, dt){
         p.speed = THREE.MathUtils.lerp(p.speed,34,2*dt);
         const move=p.speed*dt;
         const dxMove=Math.sin(car.rotation.y)*move, dzMove=Math.cos(car.rotation.y)*move;
+        // v32c: вдоль стены — в ту сторону, что ближе к игроку
         if(!moveWithBuildingCollision(car,dxMove,dzMove,BODY_RADIUS)){
-            const side1=moveWithBuildingCollision(car,-dzMove*.8,dxMove*.8,BODY_RADIUS);
-            if(!side1) moveWithBuildingCollision(car,dzMove*.8,-dxMove*.8,BODY_RADIUS);
+            const ox0=car.position.x, oz0=car.position.z;
+            const ax=-dzMove*.8, az=dxMove*.8, bx=dzMove*.8, bz=-dxMove*.8;
+            const da=Math.hypot(ox0+ax-playerCar.position.x,oz0+az-playerCar.position.z);
+            const db=Math.hypot(ox0+bx-playerCar.position.x,oz0+bz-playerCar.position.z);
+            let ok=false;
+            if(da<=db){ ok=moveWithBuildingCollision(car,ax,az,BODY_RADIUS); if(!ok) ok=moveWithBuildingCollision(car,bx,bz,BODY_RADIUS); }
+            else { ok=moveWithBuildingCollision(car,bx,bz,BODY_RADIUS); if(!ok) ok=moveWithBuildingCollision(car,ax,az,BODY_RADIUS); }
         }
     }else{
-        p.speed=Math.max(0,p.speed-20*dt);
+        // видимости нет — едем по дорогам к игроку
+        p.roadT-=dt;
+        if(p.roadT<=0){
+            p.roadT=2.0;
+            if(!p.street||distanceToPath(p.street.path,car.position.x,car.position.z)>25){
+                const pr=policeProjectToRoad(car.position.x,car.position.z);
+                if(pr){ p.street=pr.street; p.s=pr.s; }
+                else p.street=null;
+            }else{
+                p.s=closestS(p.street.path,car.position.x,car.position.z);
+            }
+            if(p.street){
+                const a=samplePath(p.street.path,0,false);
+                const b=samplePath(p.street.path,p.street.path.total,false);
+                const da=Math.hypot(a.x-playerCar.position.x,a.z-playerCar.position.z);
+                const db=Math.hypot(b.x-playerCar.position.x,b.z-playerCar.position.z);
+                p.dir=(db<=da)?1:-1;
+                if(p.street.oneWay) p.dir=1;
+            }
+        }
+        if(p.street){
+            const psnap={st:p.street,s:p.s,dir:p.dir};
+            p.s+=p.speed*p.dir*dt;
+            { const _pp2=samplePath(p.street.path,Math.max(0,Math.min(p.street.path.total,p.s)),false); if(circleHitsBuilding({x:_pp2.x,z:_pp2.z},BODY_RADIUS)) p.s=p.dir>0?p.street.path.total+1:-1; }
+            const tot=p.street.path.total;
+            if(p.s<0||p.s>tot){
+                const end=p.s<0?0:1;
+                const links=streetLinks(p.street,end);
+                let pick=null;
+                if(p.shuffleLink&&links.length){ pick={L:links[Math.floor(Math.random()*links.length)],dd:0}; p.shuffleLink=false; }
+                if(pursuit){
+                    for(const L of links){
+                        if(L.st._idx===p.prevSt) continue;
+                        const lp=samplePath(L.st.path,L.s,false);
+                        const dd=Math.hypot(lp.x-playerCar.position.x,lp.z-playerCar.position.z);
+                        if(!pick||dd<pick.dd) pick={L,dd};
+                    }
+                    if(!pick&&links.length){ const alt=links.find(function(L){ return L.st._idx!==p.prevSt; }); pick=alt?{L:alt,dd:0}:{L:links[0],dd:0}; }
+                }else{
+                    // v26 патруль: разъезжаемся подальше от коллег
+                    let bestSc=-1e9;
+                    for(const L of links){
+                        const lp=samplePath(L.st.path,L.s,false);
+                        let md=1e9;
+                        for(const q of policeCars){
+                            if(q===p) continue;
+                            const dd=Math.hypot(lp.x-q.car.position.x,lp.z-q.car.position.z);
+                            if(dd<md) md=dd;
+                        }
+                        const sc=Math.min(md,600)+(L.st._idx===p.prevSt?-100:0)+(Math.random()*20);
+                        if(!pick||sc>bestSc){ pick={L,dd:0}; bestSc=sc; }
+                    }
+                    if(!pick&&links.length){ const alt=links.find(function(L){ return L.st._idx!==p.prevSt; }); pick=alt?{L:alt,dd:0}:{L:links[0],dd:0}; }
+                }
+                if(pick){
+                    p.prevSt=p.street._idx;
+                    p.street=pick.L.st; p.dir=pick.L.dir; p.s=pick.L.s;
+                }else{
+                    if(p.s<0){p.s=0; if(!p.street.oneWay) p.dir=1;}
+                    else{p.s=tot; if(!p.street.oneWay) p.dir=-1;}
+                }
+            }
+            const tp=samplePath(p.street.path,Math.max(0,Math.min(p.street.path.total,p.s)),false);
+            let tx=tp.x-car.position.x, tz=tp.z-car.position.z;
+            if(Math.hypot(tx,tz)>25){ p.street=psnap.st; p.s=psnap.s; p.dir=psnap.dir; tx=0; tz=0; } // v30c
+            const wantH=Math.atan2(tp.tx*p.dir,tp.tz*p.dir);
+            let dh=wantH-car.rotation.y;
+            while(dh>Math.PI)dh-=Math.PI*2;
+            while(dh<-Math.PI)dh+=Math.PI*2;
+            car.rotation.y+=dh*Math.min(1,4*dt);
+            p.speed=THREE.MathUtils.lerp(p.speed,pursuit?33:12,2*dt); // v26: патруль медленно
+            { const psm=p.speed*dt*2+0.5, pfd=Math.hypot(tx,tz); if(pfd>psm){ tx=tx/pfd*psm; tz=tz/pfd*psm; } }
+            if(!moveWithBuildingCollision(car,tx,tz,BODY_RADIUS)) { p.street=psnap.st; p.s=psnap.s; p.dir=psnap.dir; }
+        }else{
+            // рядом нет дорог — идём к ближайшей улице (до 300м), а не в стену
+            const rw=policeProjectToRoadWide(car.position.x,car.position.z);
+            const gx=rw?rw.x:playerCar.position.x, gz=rw?rw.z:playerCar.position.z;
+            const targetAngle=Math.atan2(gx-car.position.x,gz-car.position.z);
+            let diff=targetAngle-car.rotation.y;
+            while(diff>Math.PI) diff-=Math.PI*2;
+            while(diff<-Math.PI) diff+=Math.PI*2;
+            car.rotation.y += diff*Math.min(1,3*dt);
+            p.speed = THREE.MathUtils.lerp(p.speed,15,2*dt);
+            const move=p.speed*dt;
+            moveWithBuildingCollision(car,Math.sin(car.rotation.y)*move,Math.cos(car.rotation.y)*move,BODY_RADIUS);
+        }
+    }
+
+    // толкаемся с припаркованными и едущими чанка + трафиком
+    const phit=collideParked(car.position.x,car.position.z,1.6);
+    if(phit){
+        const c=phit.c, dd=Math.sqrt(phit.q);
+        car.position.x=c.x+phit.ddx/dd*phit.rr;
+        car.position.z=c.z+phit.ddz/dd*phit.rr;
+        nudgeParked(phit);
+        p.speed*=0.5;
+    }
+    {
+        const pc=chunkOf(car.position.x,car.position.z);
+        for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+            const arr=moversByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
+            if(!arr) continue;
+            for(const m of arr){
+                const mx=car.position.x-m.x, mz=car.position.z-m.z;
+                const q=mx*mx+mz*mz;
+                if(q<3.2*3.2&&q>1e-6){
+                    const dd=Math.sqrt(q);
+                    car.position.x=m.x+mx/dd*3.2;
+                    car.position.z=m.z+mz/dd*3.2;
+                    p.speed*=0.7;
+                }
+            }
+        }
+    }
+    for(const tc of trafficCars){
+        const mx=car.position.x-tc.position.x, mz=car.position.z-tc.position.z;
+        const q=mx*mx+mz*mz;
+        if(q<3.4*3.4&&q>1e-6){
+            const dd=Math.sqrt(q);
+            car.position.x=tc.position.x+mx/dd*3.4;
+            car.position.z=tc.position.z+mz/dd*3.4;
+            p.speed*=0.7;
+        }
+    }
+    if(distance<4.5&&Math.abs(playerCar.position.y-car.position.y)<3){ // v26/v29: контакт с полицией
+        p.speed*=0.7;
+        if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); }
     }
 
     updatePoliceTerrain(p, dt);
     clampAboveTerrain(car, POLICE_RADIUS, 0.05);
     bridgeRailClamp(car, POLICE_RADIUS);
+    if(distance<5&&wanted>=1&&Math.abs(playerCar.position.y-car.position.y)<3) gameOver('Поліція спіймала тебе!');
     return distance;
 }
 
@@ -3099,7 +3854,6 @@ function updatePolice(dt){
     for(const p of policeCars){
         const d = updateOnePolice(p, dt);
         if(d<minDist) minDist=d;
-        if(d<5) gameOver('Полиция поймала тебя!');
     }
     return minDist;
 }
@@ -3135,7 +3889,7 @@ function nearestStreetName(x,z){
         const d=distanceToPath(st.path,x,z);
         if(d<bd){ bd=d; best=st; }
     }
-    return best? best.name : 'точка маршрута';
+    return best? best.name : 'точка маршруту';
 }
 const CHECKPOINT_NAMES = CHECKPOINT_ROUTE.map(p=>nearestStreetName(p.x,p.z));
 const cpBeam = new THREE.Mesh(
@@ -3212,11 +3966,11 @@ function updateCheckpoint(){
 let collisionCooldown=0, buildingCollisionCooldown=0;
 
 function updateTrafficCollisions(){
-    if(collisionCooldown>0) return;
+    if(collisionCooldown>0) return; // v26: боты объезжают стоячего
     for(const car of trafficCars){
         const distance = carDistanceTo(playerCar.position.x,playerCar.position.z, car.position.x,car.position.z);
         if(distance<4.4){
-            collisionCooldown=1.0; playerSpeed*=0.35; score=Math.max(0,score-200);
+            collisionCooldown=1.0; playerSpeed*=0.35; score=Math.max(0,score-200); addWanted(1);
             const dx=playerCar.position.x-car.position.x, dz=playerCar.position.z-car.position.z;
             const len=Math.sqrt(dx*dx+dz*dz)||1;
             playerCar.position.x += dx/len*1.3; playerCar.position.z += dz/len*1.3;
@@ -3237,6 +3991,20 @@ window.addEventListener('keydown', e=>{
 });
 window.addEventListener('keyup', e=>{ keys[e.key]=false; keys[e.code]=false; });
 
+let wanted=0, wantedMilestone=0;
+const wantedDiv=document.createElement('div');
+wantedDiv.id='wanted';
+wantedDiv.style.cssText='margin-top:4px;letter-spacing:1px;';
+for(let _si=0;_si<10;_si++){ const _sp=document.createElement('span'); _sp.textContent='\u2606'; _sp.style.cssText='font:normal 14px Arial;color:#9a9a9a;text-shadow:none;'; wantedDiv.appendChild(_sp); }
+const toastDiv=document.createElement('div');
+toastDiv.id='toast';
+toastDiv.style.cssText='position:absolute;left:50%;top:18%;transform:translateX(-50%);color:#fff;font:bold 22px Arial;text-shadow:0 0 8px #000,0 2px 2px #000;display:none;pointer-events:none;z-index:50;';
+(function(){ if(document.body) document.body.appendChild(toastDiv); })();
+let toastT=0;
+function showToast(txt,kind){ if(typeof toastDiv==='undefined'||!toastDiv) return; toastDiv.textContent=txt; toastDiv.style.display='block'; toastT=performance.now(); if(kind==='good'){ toastDiv.style.color='#2b5eff'; toastDiv.style.fontSize='30px'; toastDiv.style.textShadow='0 0 10px #0033aa,0 2px 3px #000'; }     else { toastDiv.style.color='#ff2a2a'; toastDiv.style.fontSize='28px'; toastDiv.style.textShadow='-2px -2px 0 #fff,2px -2px 0 #fff,-2px 2px 0 #fff,2px 2px 0 #fff,0 0 12px #aa0000,0 2px 3px #000'; } }
+(function(){ const _se=document.getElementById('score'); if(_se&&_se.parentNode&&_se.parentNode.insertBefore) _se.parentNode.insertBefore(wantedDiv,_se.nextSibling); else if(document.body) document.body.appendChild(wantedDiv); })();
+function updateStarsUI(){ if(typeof wantedDiv==='undefined'||!wantedDiv) return; const kids=wantedDiv.children||[]; for(let i=0;i<kids.length&&i<10;i++){ const on=i<wanted; kids[i].textContent=on?'\u2605':'\u2606'; kids[i].style.cssText=on? 'font:bold 20px Arial;color:#ff2222;text-shadow:0 0 6px #ff2222,0 0 12px #ff5500;': 'font:normal 14px Arial;color:#9a9a9a;text-shadow:none;'; } }
+function addWanted(n){ if(typeof gameEnded!=='undefined'&&gameEnded) return; if(typeof playerSpeed!=='undefined'&&Math.abs(playerSpeed)<0.5) return; wanted=Math.min(10,wanted+n); updateStarsUI(); showToast('Зіткнення! +1 зірка розшуку.','bad'); if(wanted>=10) gameOver('Забрали права! 10 зірок розшуку.'); }
 const joystick = document.getElementById('joystick');
 const stick = document.getElementById('stick');
 let joystickActive=false;
@@ -3298,7 +4066,7 @@ function updatePlayer(dt){
     else steering *= Math.pow(0.05,dt);
     steering = THREE.MathUtils.clamp(steering,-0.78,0.78);
 
-    playerCar.rotation.y += steering*speedFactor*dt*2.3;
+    playerCar.rotation.y += steering*speedFactor*dt*2.3*(playerSpeed<0?-1:1); // v32: назад руль наоборот
 
     const move=playerSpeed*dt;
     const dx=Math.sin(playerCar.rotation.y)*move, dz=Math.cos(playerCar.rotation.y)*move;
@@ -3306,22 +4074,30 @@ function updatePlayer(dt){
     const moved = moveWithBuildingCollision(playerCar,dx,dz,BODY_RADIUS);
     if(!moved){
         playerSpeed*=0.15;
-        if(buildingCollisionCooldown<=0){ score=Math.max(0,score-200); buildingCollisionCooldown=1.0; }
+        if(buildingCollisionCooldown<=0){ score=Math.max(0,score-200); buildingCollisionCooldown=1.0; addWanted(1); }
     }
-    // Припаркованные авто — твёрдые для игрока (боты едут по осевым и их не задевают)
+    // Припаркованные авто — твёрдые для игрока: сдвиг + половина скорости
     (function(){
         const px=playerCar.position.x, pz=playerCar.position.z;
-        const pc=chunkOf(px,pz);
-        for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
-            const arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
-            if(!arr) continue;
-            for(const c of arr){
-                const ddx=px-c.x, ddz=pz-c.z, rr=2.05, q=ddx*ddx+ddz*ddz;
-                if(q<rr*rr&&q>1e-6){
-                    const dd=Math.sqrt(q);
-                    playerCar.position.x=c.x+ddx/dd*rr;
-                    playerCar.position.z=c.z+dz/dd*rr;
-                }
+        const hit=collideParked(px, pz, 0.9);
+        if(hit){
+            const c=hit.c, dd=Math.sqrt(hit.q);
+            playerCar.position.x=c.x+hit.ddx/dd*hit.rr;
+            playerCar.position.z=c.z+hit.ddz/dd*hit.rr;
+            nudgeParked(hit);
+            playerSpeed*=0.5;
+            if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); }
+        }
+        // Лестницы — не для машин
+        for(const st of stairColliders){
+            const dx=st.bx-st.ax, dz=st.bz-st.az, L2=dx*dx+dz*dz||1e-9;
+            const t=Math.max(0,Math.min(1,((px-st.ax)*dx+(pz-st.az)*dz)/L2));
+            const qx=st.ax+dx*t, qz=st.az+dz*t;
+            const ddx=px-qx, ddz=pz-qz, rr=st.hw+0.9, q=ddx*ddx+ddz*ddz;
+            if(q<rr*rr&&q>1e-6){
+                const dd=Math.sqrt(q);
+                playerCar.position.x=qx+ddx/dd*rr;
+                playerCar.position.z=qz+ddz/dd*rr;
             }
         }
     })();
@@ -3332,7 +4108,7 @@ function updatePlayer(dt){
     const targetY = computeDrivingY(playerCar.position.x, playerCar.position.z, playerCar.rotation.y);
     playerCar.position.y = THREE.MathUtils.lerp(playerCar.position.y, targetY, Math.min(1,12*dt));
 
-    const sd=2.2;
+    const sd=1.48;
     const frontX=playerCar.position.x+Math.sin(playerCar.rotation.y)*sd, frontZ=playerCar.position.z+Math.cos(playerCar.rotation.y)*sd;
     const backX=playerCar.position.x-Math.sin(playerCar.rotation.y)*sd, backZ=playerCar.position.z-Math.cos(playerCar.rotation.y)*sd;
     const frontY=computeDrivingY(frontX,frontZ,playerCar.rotation.y), backY=computeDrivingY(backX,backZ,playerCar.rotation.y);
@@ -3461,23 +4237,48 @@ function drawMinimap(){
     ctx.fillStyle='#42a5ff'; ctx.fill(); ctx.restore();
 }
 
+function inFlatPoly(x,z,flat){
+    let ins=false;
+    const n=flat.length/2;
+    for(let i=0;i<n;i++){
+        const x1=flat[2*i], z1=flat[2*i+1], x2=flat[(2*i+2)%(2*n)], z2=flat[(2*i+3)%(2*n)];
+        if(((z1>z)!==(z2>z))&&(x<(x2-x1)*(z-z1)/(z2-z1)+x1)) ins=!ins;
+    }
+    return ins;
+}
 function getMicrodistrict(x,z){
-    // Приблизительные исторические микрорайоны в пределах карты 4.1x2.3 км.
-    // Оси: x — восток, z — юг (порт/вокзал — юг, +z).
-    if(x>1000) return (z<200 ? 'Ланжерон' : 'Порт');
-    if(x<-1200) return 'Молдаванка';
-    if(z<-700) return 'Центр (Городской сад)';
-    if(z>750) return 'Привоз';
-    if(Math.abs(x)<600 && Math.abs(z)<400) return 'Центр';
-    return 'Приморский';
+    // Ближайший пригород/топоним OSM (101 точка + сёла); дальше 3км — околиця.
+    let best=null, bd=Infinity;
+    const subs=OSM_DATA.suburbs||[];
+    for(const s of subs){
+        const dx=x-s.x, dz=z-s.z, d=dx*dx+dz*dz;
+        if(d<bd){ bd=d; best=s; }
+    }
+    if(best&&bd<3000*3000) return best.name;
+    return 'околиця';
 }
 function getDistrictName(x,z){
-    if(x<-900) return 'Хаджибейский р-н';
-    if(x>900) return 'Приморский р-н (порт)';
-    return 'Приморский р-н';
+    // Настоящие границы районов из OSM (4 шт.); вне их — ближайший.
+    const ds=OSM_DATA.districts||[];
+    for(const d of ds){
+        for(const ring of d.p){
+            if(inFlatPoly(x,z,ring)) return d.name;
+        }
+    }
+    let best=null, bd=Infinity;
+    for(const d of ds){
+        for(const ring of d.p){
+            for(let k=0;k<ring.length;k+=8){
+                const dx=x-ring[k], dz=z-ring[k+1], dd=dx*dx+dz*dz;
+                if(dd<bd){ bd=dd; best=d.name; }
+            }
+        }
+    }
+    return best||'—';
 }
 function updateHUD(){
     const speed = Math.round(Math.abs(playerSpeed)*3.6);
+    if(typeof toastDiv!=='undefined'&&toastDiv&&toastDiv.style.display==='block'&&performance.now()-toastT>2200) toastDiv.style.display='none';
     document.getElementById('speed').textContent = speed;
     document.getElementById('score').textContent = score;
     document.getElementById('checkpoint').textContent = `${currentCheckpoint+1} / ${checkpoints.length}`;
@@ -3500,7 +4301,47 @@ function updateHUD(){
         const micro = getMicrodistrict(playerCar.position.x, playerCar.position.z);
         const distr = getDistrictName(playerCar.position.x, playerCar.position.z);
         const el = document.getElementById('subtarget');
-        if(el) el.textContent = 'вы здесь: '+(curName||'—')+' • '+micro+' ('+distr+')';
+        if(el) el.textContent = 'ви тут: '+(curName||'—')+' • '+micro+' ('+distr+')';
+        // Поверхность под машиной: мост / вода / парк / песок (временно, заметно)
+        (function(){
+            const px=playerCar.position.x, pz=playerCar.position.z;
+            let s='';
+            for(const br of BRIDGES){
+                const bb=br.path.bbox;
+                if(bb&&(px<bb.minX-br.width-60||px>bb.maxX+br.width+60||pz<bb.minZ-br.width-60||pz>bb.maxZ+br.width+60)) continue;
+                const d=distanceToPath(br.path,px,pz);
+                if(d<br.width/2+2){
+                    let nm=br.name;
+                    if(!nm&&STREETS[br.roadIdx]) nm=STREETS[br.roadIdx].name;
+                    s='міст'+(nm?(' · '+nm):'');
+                    break;
+                }
+            }
+            if(!s){
+                const y=getTerrainY(px,pz);
+                if(y<WATER_LEVEL){
+                    let wn=null;
+                    const wts=OSM_DATA.waters||[];
+                    for(const w of wts){ if(inFlatPoly(px,pz,w.p)){ wn=w.name; break; } }
+                    if(wn) s='· '+wn;
+                    else s=(px>800)?'Чорне море':'лиман';
+                }else{
+                    let pn=null;
+                    const pks=OSM_DATA.parks||[];
+                    for(const pk of pks){ if(inFlatPoly(px,pz,pk.p)){ pn=pk.name; break; } }
+                    if(pn) s='парк · '+pn;
+                    else if(y<WATER_LEVEL+1.5){
+                        if(getTerrainY(px+25,pz)<WATER_LEVEL||getTerrainY(px-25,pz)<WATER_LEVEL||getTerrainY(px,pz+25)<WATER_LEVEL||getTerrainY(px,pz-25)<WATER_LEVEL) s='пісок · пляж';
+                    }
+                }
+            }
+            const el2=document.getElementById('surface');
+            if(el2){
+                if(s&&s!==updateHUD._surf){ updateHUD._surf=s; el2.textContent=s; el2.style.display='block'; updateHUD._surft=performance.now(); }
+                else if(!s){ updateHUD._surf=''; el2.style.display='none'; }
+                else if(performance.now()-updateHUD._surft>4000){ el2.style.display='none'; }
+            }
+        })();
     }
     document.getElementById('police').textContent = dist<80 ? Math.round(dist)+' м' : 'далеко';
 }
@@ -3510,8 +4351,8 @@ let paused=false, gameEnded=false;
 function gameOver(reason){
     if(gameEnded) return;
     gameEnded=true;
-    document.getElementById('message-title').textContent='Погоня окончена';
-    document.getElementById('message-text').textContent=reason+' Очки: '+score;
+    document.getElementById('message-title').textContent='Погоня завершена';
+    document.getElementById('message-text').textContent=reason+' Рахунок: '+score;
     document.getElementById('message').style.display='block';
 }
 
@@ -3530,7 +4371,7 @@ function restartGame(){
     p0.car.position.set(policeStartP.x, getRoadY(policeStartP.x,policeStartP.z), policeStartP.z);
     p0.car.rotation.y = Math.PI; p0.speed=0;
 
-    currentCheckpoint=0; lap=1; score=0;
+    currentCheckpoint=0; lap=1; score=0; wanted=0; wantedMilestone=0; updateStarsUI();
     activateCheckpoint();
 
     for(const car of trafficCars){
@@ -3599,7 +4440,7 @@ function updateDebugPanel(dt){
     if(!debugMode || !debugPanel) return;
 
     const [pcx,pcz] = chunkOf(playerCar.position.x, playerCar.position.z);
-    let line2 = 'ближайшее здание: —';
+    let line2 = 'найближча будівля: —';
     const cand = queryGrid(playerCar.position.x, playerCar.position.z, 25);
     let bestD=Infinity, bestBi=null;
     for(const idx of cand){
@@ -3608,15 +4449,15 @@ function updateDebugPanel(dt){
     }
     if(bestBi!==null){
         const b = OSM_DATA.buildings[bestBi];
-        const addr = b.street ? (b.street+', '+(b.addr||'?')) : (b.addr ? '№'+b.addr : 'адрес неизв.');
+        const addr = b.street ? (b.street+', '+(b.addr||'?')) : (b.addr ? '№'+b.addr : 'адреса невід.');
         line2 = `${b.id}  ${addr}\n` +
-                `${b.h}м / ${b.lvl||'?'} эт.  тип:${b.kind||'-'}  conf:${b.conf!==undefined?b.conf:'-'}`;
+                `${b.h}м / ${b.lvl||'?'} пов.  тип:${b.kind||'-'}  conf:${b.conf!==undefined?b.conf:'-'}`;
     }
 
     debugPanel.textContent =
-        `chunk ${pcx}:${pcz}   загружено чанков: ${loadedChunks.size}\n` +
+        `chunk ${pcx}:${pcz}   завантажено чанків: ${loadedChunks.size}\n` +
         line2 + '\n' +
-        `трафик: ${trafficCars.length}   FPS: ${Math.round(fpsSmoothed)}`;
+        `трафік: ${trafficCars.length}   FPS: ${Math.round(fpsSmoothed)}`;
 }
 
 function animate(now){
@@ -3630,8 +4471,9 @@ function animate(now){
         updatePolice(dt);
         updateCheckpoint();
         updateTrafficCollisions();
+        updateChunkMovers(dt);
         updateDestructibles(dt);
-        if(Math.abs(playerSpeed)>10) score+=Math.floor(Math.abs(playerSpeed)*dt);
+        if(Math.abs(playerSpeed)>10){ score+=Math.floor(Math.abs(playerSpeed)*dt); const _ms=Math.floor(score/1000); if(_ms>wantedMilestone){ wantedMilestone=_ms; if(wanted>0){ wanted--; updateStarsUI(); showToast('-1 зірка розшуку.','good'); } } }
     }
 
     updateCamera(dt);
@@ -3639,6 +4481,13 @@ function animate(now){
     if(cpBeam.visible){ cpBeam.material.opacity=0.26+0.12*Math.sin(now*0.004); cpBeam.rotation.y+=dt*0.4; }
     updateDebugPanel(dt);
     drawMinimap();
+    perfT+=dt;
+    if(perfT>2){
+        perfT=0;
+        const curPR=renderer.getPixelRatio();
+        if(fpsSmoothed<24&&curPR>1){ renderer.setPixelRatio(1); }
+        else if(fpsSmoothed>55){ const cap=Math.min(devicePixelRatio,1.5); if(curPR<cap) renderer.setPixelRatio(cap); }
+    }
     renderer.render(scene,camera);
 }
 requestAnimationFrame(animate);
