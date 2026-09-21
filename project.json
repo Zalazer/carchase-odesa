@@ -1,11 +1,13 @@
 {
-  "source": "index-odesa-full-32.html",
+  "source": "index-odesa-full-42.html",
   "files": [
     "head/three.r128.js",
+    "head/boot_ui.js",
     "src/game.js"
   ],
   "data": {
     "osm_data": "data/osm_data.js",
-    "elev_data": "data/elev_data.js"
+    "elev_data": "data/elev_data.js",
+    "rail_data": "data/rail_data.js"
   }
 }
