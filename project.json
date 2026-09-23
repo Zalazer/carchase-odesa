@@ -1,5 +1,5 @@
 {
-  "source": "index-odesa-full-42.html",
+  "source": "index-odesa-full-58.html",
   "files": [
     "head/three.r128.js",
     "head/boot_ui.js",
@@ -8,6 +8,7 @@
   "data": {
     "osm_data": "data/osm_data.js",
     "elev_data": "data/elev_data.js",
-    "rail_data": "data/rail_data.js"
+    "rail_data": "data/rail_data.js",
+    "models": "data/models.js"
   }
 }
