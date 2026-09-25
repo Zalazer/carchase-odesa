@@ -17,7 +17,7 @@ try{
     let inside=0,tot=0;
     for(let i=0;i<pp.length-1;i++){ const L=Math.hypot(pp[i+1][0]-pp[i][0],pp[i+1][1]-pp[i][1]); tot+=L;
       const mx=(pp[i][0]+pp[i+1][0])/2, mz=(pp[i][1]+pp[i+1][1])/2;
-      for(const b of _brm){ if(_d2(mx,mz,b.p)<Math.max(b.w,6)/2+1.0){ inside+=L; break; } } }
+      for(const b of _brm){ if(_d2(mx,mz,b.p)<Math.max(b.w,6)/2+12.0){ inside+=L; break; } } }
     return !(tot>0&&inside/tot>0.5);
   });
 }catch(e){}
@@ -128,15 +128,20 @@ function samplePath(path, s, isLoop){
     let d = s;
     if(isLoop) d = ((d%path.total)+path.total)%path.total;
     else d = Math.max(0, Math.min(path.total, d));
-    for(const seg of path.segs){
+    const _segs=path.segs, _n=_segs.length;
+    let _hi=(typeof path._h==='number'&&path._h>=0&&path._h<_n)?path._h:0;
+    if(_hi>0&&d<_segs[_hi].start) _hi=0;
+    for(let _k=_hi;_k<_n;_k++){ const seg=_segs[_k];
         if(d <= seg.start+seg.len+1e-6){
             const t = seg.len>0 ? (d-seg.start)/seg.len : 0;
+            path._h=_k;
             return {
                 x: seg.x1+(seg.x2-seg.x1)*t, z: seg.z1+(seg.z2-seg.z1)*t,
                 tx:(seg.x2-seg.x1)/seg.len, tz:(seg.z2-seg.z1)/seg.len
             };
         }
     }
+    path._h=0;
     const last = path.segs[path.segs.length-1];
     if(!last) return {x:0,z:0,tx:0,tz:1};
     return { x:last.x2, z:last.z2, tx:(last.x2-last.x1)/last.len, tz:(last.z2-last.z1)/last.len };
@@ -280,6 +285,8 @@ function stairYAt(x,z,heading){
 }
 function computeDrivingY(x, z, heading, refY){
     for(const br of BRIDGES){
+        const _bb=brBbox(br);
+        if(x<_bb.minX-8||x>_bb.maxX+8||z<_bb.minZ-8||z>_bb.maxZ+8) continue;
         const halfW = br.width/2+0.6;
         if(distanceToPath(br.path, x, z) < halfW){
             const s = closestS(br.path, x, z);
@@ -294,6 +301,8 @@ function computeDrivingY(x, z, heading, refY){
             }
         }
     }
+    const _ap=deckApproachY(x,z,Math.sin(heading),Math.cos(heading));
+    if(_ap!==null) return Math.max(_ap,getRoadY(x,z));
     const sy=stairYAt(x,z,heading);
     if(sy!==null) return sy;
     const af = archFloorAt(x, z);
@@ -536,6 +545,7 @@ function findClearSpawnWeighted(radius, maxTries){
         const s=Math.random()*street.path.total;
         const p=samplePath(street.path, s, false);
         if(circleHitsBuilding({x:p.x,z:p.z}, radius+0.6)) continue;
+        if(onRails(p.x,p.z,2.5)) continue;
         return { street, s, p };
     }
     return null;
@@ -942,17 +952,26 @@ function drawGradientDriveway(merger, mx,mz, odx,odz, px,pz,hw, yWall, maxLen){
         if(tooCloseToAnyStreet(mx+odx*d,mz+odz*d,0.1,null)){ dHit=d; break; }
     }
     if(dHit<0) return; // в эту сторону дороги нет — ветку не тянем
-    const endD=Math.max(0.4, dHit-0.15);
+    const endD=dHit+0.6; // v80: внахлест под ленту улицы — земли на стыке нет
     const n=Math.max(1,Math.round(endD/0.6));
     for(let i=0;i<n;i++){
         const d0=endD*i/n, d1=endD*(i+1)/n;
         const x0=mx+odx*d0, z0=mz+odz*d0;
         const x1=mx+odx*d1, z1=mz+odz*d1;
-        if(roadClearance(x1,z1)<0.3) break;
+        if(roadClearance(x1,z1)<-1.0) break; // v80: стоп в метре внутри асфальта
         if(i>1&&solidBuildingAt(x1,z1)) break;
         const y0=yWall+(getTerrainY(x0,z0)+0.06-yWall)*(d0/Math.max(endD,0.001))*0.9;
         const y1=yWall+(getTerrainY(x1,z1)+0.06-yWall)*(d1/Math.max(endD,0.001))*0.9;
         merger.add([x0+px*hw,y0,z0+pz*hw, x0-px*hw,y0,z0-pz*hw, x1+px*hw,y1,z1+pz*hw, x1-px*hw,y1,z1-pz*hw],[0,1,2,1,3,2],roadCol);
+        // v80: тротуары по бокам заезда (не заходят на улицу и в стены)
+        const _swW=0.9, _pedC=[0.318,0.329,0.306];
+        for(const _s of [-1,1]){
+            const _ox0=x0+px*_s*hw, _oz0=z0+pz*_s*hw, _ox1=x1+px*_s*hw, _oz1=z1+pz*_s*hw;
+            const _ex0=x0+px*_s*(hw+_swW), _ez0=z0+pz*_s*(hw+_swW), _ex1=x1+px*_s*(hw+_swW), _ez1=z1+pz*_s*(hw+_swW);
+            if(roadClearance(_ox0,_oz0)<0.6||roadClearance(_ox1,_oz1)<0.6) continue;
+            if(solidBuildingAt(_ox0,_oz0)||solidBuildingAt(_ox1,_oz1)||solidBuildingAt(_ex0,_ez0)||solidBuildingAt(_ex1,_ez1)) continue;
+            merger.add([_ox0,y0+0.03,_oz0, _ex0,y0+0.03,_ez0, _ox1,y1+0.03,_oz1, _ex1,y1+0.03,_ez1],[0,1,2,1,3,2],_pedC);
+        }
     }
 }
 function addRoofCap(merger, poly, y, col){
@@ -1128,8 +1147,8 @@ function buildSlotBuilding(merger, plaques, bi){
         }else{
 
         }
-        drawGradientDriveway(merger, ss.x1,ss.z1, -dx,-dz, px,pz,hw, yF, 9);
-        if(!ss.dead) drawGradientDriveway(merger, ss.x2,ss.z2, dx,dz, px,pz,hw, yF, 9);
+        drawGradientDriveway(merger, ss.x1,ss.z1, -dx,-dz, px,pz,ss.w/2, yF, 9); // v80: не шире арки
+        if(!ss.dead) drawGradientDriveway(merger, ss.x2,ss.z2, dx,dz, px,pz,ss.w/2, yF, 9); // v80: не шире арки
     }
     addBuildingWindows(merger, bi, bData, outer, baseY);
     if(bData.addr){
@@ -1194,8 +1213,9 @@ function buildArchBuilding(merger,plaques,bi){
         const yFO=Math.min(yOutT+0.10, baseY+0.35), yFI=baseY+0.06;
         const yCO=yFO+ARCH_H, yCI=baseY+ARCH_H;
         const ex1=tt.x1-dx*0.15, ez1=tt.z1-dz*0.15;
+        const roadColT=driveRoadColorAt((tt.x1+tt.x2)/2,(tt.z1+tt.z2)/2); // v80: внутри арки цвет дороги
         const ex2=tt.x2+dx*0.6, ez2=tt.z2+dz*0.6;
-        merger.add([ex1+px*hw,yFO,ez1+pz*hw, ex1-px*hw,yFO,ez1-pz*hw, ex2+px*hw,yFI,ez2+pz*hw, ex2-px*hw,yFI,ez2-pz*hw],[0,1,2,1,3,2],floorCol);
+        merger.add([ex1+px*hw,yFO,ez1+pz*hw, ex1-px*hw,yFO,ez1-pz*hw, ex2+px*hw,yFI,ez2+pz*hw, ex2-px*hw,yFI,ez2-pz*hw],[0,1,2,1,3,2],roadColT);
         merger.add([ex1+px*hw,yCO,ez1+pz*hw, ex1-px*hw,yCO,ez1-pz*hw, ex2+px*hw,yCI,ez2+pz*hw, ex2-px*hw,yCI,ez2-pz*hw],[0,2,1,1,2,3],col);
         merger.add([ex1+px*hw,yFO,ez1+pz*hw, ex2+px*hw,yFI,ez2+pz*hw, ex1+px*hw,yCO,ez1+pz*hw, ex2+px*hw,yCI,ez2+pz*hw],[0,1,2,1,3,2],col);
         merger.add([ex1-px*hw,yFO,ez1-pz*hw, ex2-px*hw,yFI,ez2-pz*hw, ex1-px*hw,yCO,ez1-pz*hw, ex2-px*hw,yCI,ez2-pz*hw],[0,2,1,1,2,3],col);
@@ -1204,7 +1224,7 @@ function buildArchBuilding(merger,plaques,bi){
         merger.add([ex2+px*hw,baseY-0.2,ez2+pz*hw, ex2-px*hw,baseY-0.2,ez2-pz*hw, ex2+px*hw,yFI,ez2+pz*hw, ex2-px*hw,yFI,ez2-pz*hw],[0,1,2,1,3,2],col);
         const apLen=9;
 
-        drawGradientDriveway(merger, tt.x1,tt.z1, -dx,-dz, px,pz,hw, yFO, apLen);
+        drawGradientDriveway(merger, tt.x1,tt.z1, -dx,-dz, px,pz,tt.w/2, yFO, apLen); // v80: не шире арки
     }
     const yY=baseY+0.05;
     addRoofCap(merger, inner, yY, floorCol);
@@ -1346,6 +1366,7 @@ await __tick(72,'Дерева');
             const tx=p.x+rx*side*sideOff, tz=p.z+rz*side*sideOff;
             if(!withinDistrict(tx,tz,4)) continue;
             if(tooCloseToAnyStreet(tx,tz,2.9,street)) continue;
+            if(onRails(tx,tz,1.2)) continue;
             // Раньше проверялось только расстояние до других улиц, но НЕ
             // до зданий — в плотной старой застройке дом мог стоять почти
             // впритык к тротуару, и дерево оказывалось внутри его контура.
@@ -1392,6 +1413,7 @@ function signSpotFree(x,z,text){
             const rx=-p.tz, rz=p.tx;
             const sx = p.x+rx*(st.width/2+2.2), sz = p.z+rz*(st.width/2+2.2);
             if(tooCloseToAnyStreet(sx,sz,1.0,st)) continue;
+            if(onRails(sx,sz,1.5)) continue;
             // Раньше не проверялось пересечение со зданиями — в переулках
             // указатель мог оказаться внутри текстуры дома.
             if(circleHitsBuilding({x:sx,z:sz}, 1.3)) continue;
@@ -1408,6 +1430,7 @@ function signSpotFree(x,z,text){
             const rx=-p.tz, rz=p.tx;
             const sx = p.x+rx*(st.width/2+2.2), sz = p.z+rz*(st.width/2+2.2);
             if(tooCloseToAnyStreet(sx,sz,1.0,st)) continue;
+            if(onRails(sx,sz,1.5)) continue;
             if(circleHitsBuilding({x:sx,z:sz}, 1.3)) continue;
             if(archFloorAt(sx,sz)!==null) continue;
             if(signSpotFree(sx,sz,st.name)) SIGN_POINTS.push({x:sx,z:sz,text:st.name,rot:Math.atan2(p.tx,p.tz)});
@@ -1526,6 +1549,10 @@ const sleeperTex=(function(){
 const ballastMat=new THREE.MeshLambertMaterial({ color:0x8a8478 });
 if(sleeperTex) ballastMat.map=sleeperTex;
 const railMat=new THREE.MeshLambertMaterial({ color:0x777d84, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 });
+// v79: рельсы и балласт поездов заметно темнее трамвайных
+const ballastMatTrain=new THREE.MeshLambertMaterial({ color:0x4f4a41 });
+if(sleeperTex) ballastMatTrain.map=sleeperTex;
+const railMatTrain=new THREE.MeshLambertMaterial({ color:0x33373d, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 });
 function addRailRibbon(merger,flat,off,hw,yFn,x0,x1,z0,z1){
     let total=0;
     const cum=[0];
@@ -1562,28 +1589,71 @@ function addRailRibbon(merger,flat,off,hw,yFn,x0,x1,z0,z1){
     }
     return any;
 }
+// v59: индекс рельсов — трамвайные и ж/д пути свободны от объектов
+const RAIL_CELL=60;
+const railGrid=new Map();
+(function initRailGrid(){
+    try{
+        for(const kind of ['tram','rail']){
+            const hw=kind==='tram'?1.35:2.0;
+            const arr=(typeof RAIL_DATA!=='undefined'&&RAIL_DATA)?RAIL_DATA[kind]:[];
+            for(const flat of arr){
+                for(let i=0;i<flat.length-2;i+=2){
+                    const ax=flat[i],az=flat[i+1],bx=flat[i+2],bz=flat[i+3];
+                    if(Math.hypot(bx-ax,bz-az)<0.5) continue;
+                    const rec={ax,az,bx,bz,hw};
+                    const cx0=Math.floor((Math.min(ax,bx)-4)/RAIL_CELL), cx1=Math.floor((Math.max(ax,bx)+4)/RAIL_CELL);
+                    const cz0=Math.floor((Math.min(az,bz)-4)/RAIL_CELL), cz1=Math.floor((Math.max(az,bz)+4)/RAIL_CELL);
+                    for(let cx=cx0;cx<=cx1;cx++)for(let cz=cz0;cz<=cz1;cz++){
+                        const k=cx*100003+cz;
+                        let a2=railGrid.get(k); if(!a2){a2=[];railGrid.set(k,a2);}
+                        a2.push(rec);
+                    }
+                }
+            }
+        }
+    }catch(e){}
+})();
+function onRails(x,z,margin){
+    try{
+        const cx=Math.floor(x/RAIL_CELL), cz=Math.floor(z/RAIL_CELL);
+        for(let ax=-1;ax<=1;ax++)for(let az=-1;az<=1;az++){
+            const a2=railGrid.get((cx+ax)*100003+(cz+az));
+            if(!a2) continue;
+            for(const s of a2){
+                const dx=s.bx-s.ax,dz=s.bz-s.az,L2=dx*dx+dz*dz||1e-9;
+                let t=((x-s.ax)*dx+(z-s.az)*dz)/L2; t=Math.max(0,Math.min(1,t));
+                if(Math.hypot(x-(s.ax+dx*t),z-(s.az+dz*t))<s.hw+(margin||0)) return true;
+            }
+        }
+    }catch(e){}
+    return false;
+}
 function loadChunkRails(cx,cz){
     const x0=DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
     const z0=DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
-    const mergerB=createMeshMerger(ballastMat,false);
-    const mergerR=createMeshMerger(railMat,false);
+    // v79: рельсы лежат поверх дороги и тротуара — видны и там, где тротуар пересекает пути
+    const yB=(x,z)=>Math.max(getTerrainY(x,z)+0.15, getRoadY(x,z)+0.01);
+    const yR=(x,z)=>Math.max(getTerrainY(x,z)+0.30, getRoadY(x,z)+0.03);
     let any=false;
-    const yB=(x,z)=>getTerrainY(x,z)+0.15;
-    const yR=(x,z)=>getTerrainY(x,z)+0.30;
+    const mergers=[];
     for(const kind of ['tram','rail']){
-        const hw=kind==='tram'?1.5:2.25;
+        const hw=kind==='tram'?1.35:2.0;
+        const mB=createMeshMerger(kind==='tram'?ballastMat:ballastMatTrain,false);
+        const mR=createMeshMerger(kind==='tram'?railMat:railMatTrain,false);
+        mergers.push(mB,mR);
         for(const flat of RAIL_DATA[kind]){
             let mnx=1e9,mxx=-1e9,mnz=1e9,mxz=-1e9;
             for(let i=0;i<flat.length;i+=2){ if(flat[i]<mnx)mnx=flat[i]; if(flat[i]>mxx)mxx=flat[i]; if(flat[i+1]<mnz)mnz=flat[i+1]; if(flat[i+1]>mxz)mxz=flat[i+1]; }
             if(mxx<x0-40||mnx>x1+40||mxz<z0-40||mnz>z1+40) continue;
-            if(addRailRibbon(mergerB,flat,0,hw,yB,x0,x1,z0,z1)) any=true;
-            if(addRailRibbon(mergerR,flat,-0.75,0.09,yR,x0,x1,z0,z1)) any=true;
-            if(addRailRibbon(mergerR,flat,0.75,0.09,yR,x0,x1,z0,z1)) any=true;
+            if(addRailRibbon(mB,flat,0,hw,yB,x0,x1,z0,z1)) any=true;
+            if(addRailRibbon(mR,flat,-0.675,0.09,yR,x0,x1,z0,z1)) any=true;
+            if(addRailRibbon(mR,flat,0.675,0.09,yR,x0,x1,z0,z1)) any=true;
         }
     }
     if(!any) return null;
     const group=new THREE.Group();
-    for(const m of [mergerB,mergerR]){ const mesh=m.build(); if(mesh) group.add(mesh); }
+    for(const m of mergers){ const mesh=m.build(); if(mesh) group.add(mesh); }
     return group.children.length?group:null;
 }
 /*@XINLINE:models*/
@@ -2258,11 +2328,87 @@ function addJunctionDisc(merger,x,z,r){
 }
 // v52: внутренность цельного здания (полы арок/тоннелей/дворов — свободны).
 // Ленты дорог/тротуаров/разметки/зебр и подъезды не должны заходить в стены.
+function stairBlockAt(x,z){
+    try{
+        for(const st of stairColliders){
+            if(st.drive) continue;
+            const dx=st.bx-st.ax, dz=st.bz-st.az, L2=dx*dx+dz*dz||1e-9;
+            const t=Math.max(0,Math.min(1,((x-st.ax)*dx+(z-st.az)*dz)/L2));
+            if(Math.hypot(x-(st.ax+dx*t),z-(st.az+dz*t))<st.hw+1.0) return true;
+        }
+    }catch(e){}
+    return false;
+}
 function solidBuildingAt(x,z){
     try{
         if(typeof archFloorAt==='function'&&archFloorAt(x,z)!==null) return false;
         return circleHitsBuilding({x:x,z:z},0);
     }catch(e){ return false; }
+}
+// v80: сужение к ширине арки: у устья не шире проема+0.2, плавно к норме за 10м
+function archNarrowHW(x,z,hw){
+    try{
+        const cands=queryGrid(x,z,14);
+        let out=hw;
+        for(const idx of cands){
+            const a=archData.get(idx);
+            if(!a||!a.mouths) continue;
+            const b=buildings[idx];
+            if(!b||x<b.minX-14||x>b.maxX+14||z<b.minZ-14||z>b.maxZ+14) continue;
+            for(const m of a.mouths){
+                const d=Math.hypot(x-m[0],z-m[1])-m[2]/2;
+                if(d<10){
+                    const k=Math.max(0,Math.min(1,d/10));
+                    const allow=m[2]/2+0.2+(hw-m[2]/2-0.2)*k;
+                    if(allow<out) out=allow;
+                }
+            }
+        }
+        return Math.max(0.6,out);
+    }catch(e){ return hw; }
+}
+// v80: коридоры заездов к аркам (тротуар стыкуется встык, а не налезает на заезд)
+const driveSegCache=new Map();
+function driveSegsFor(bi){
+    const got=driveSegCache.get(bi);
+    if(got) return got;
+    const segs=[];
+    try{
+        const a=archData.get(bi);
+        if(a){
+            const add=(mx,mz,odx,odz,hwF)=>{
+                let dHit=-1;
+                for(let d=0.3;d<=9;d+=0.3){ if(tooCloseToAnyStreet(mx+odx*d,mz+odz*d,0.1,null)){ dHit=d; break; } }
+                if(dHit<0) return;
+                const e=dHit+0.6;
+                segs.push({ax:mx,az:mz,bx:mx+odx*e,bz:mz+odz*e,hw:hwF});
+            };
+            if(a.slots) for(const ss of a.slots){
+                let dx=ss.x2-ss.x1, dz=ss.z2-ss.z1; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+                add(ss.x1,ss.z1,-dx,-dz,ss.w/2);
+                if(!ss.dead) add(ss.x2,ss.z2,dx,dz,ss.w/2);
+            }
+            if(a.tunnels) for(const tt of a.tunnels){
+                let dx=tt.x2-tt.x1, dz=tt.z2-tt.z1; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+                add(tt.x1,tt.z1,-dx,-dz,tt.w/2);
+            }
+        }
+    }catch(e){}
+    driveSegCache.set(bi,segs);
+    return segs;
+}
+function driveAt(x,z){
+    try{
+        const cands=queryGrid(x,z,14);
+        for(const idx of cands){
+            const b=buildings[idx];
+            if(!b||x<b.minX-12||x>b.maxX+12||z<b.minZ-12||z>b.maxZ+12) continue;
+            for(const s of driveSegsFor(idx)){
+                if(distPointToSegment(x,z,s.ax,s.az,s.bx,s.bz)<s.hw+0.1) return true;
+            }
+        }
+    }catch(e){}
+    return false;
 }
 function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
     const path = street.path;
@@ -2290,27 +2436,54 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
 
+    const _stations=[];
+    for(let _si=0;_si<=stepsCount;_si++){
+        const _ss = path.total*_si/stepsCount;
+        const _spp = samplePath(path, _ss, false);
+        _stations.push({s:_ss,p:_spp,rx:-_spp.tz,rz:_spp.tx});
+    }
+    const _miter=(i)=>{
+        if(_stations.length<2) return [_stations[0].rx,_stations[0].rz,1];
+        const a=_stations[Math.max(0,i-1)], b=_stations[Math.min(_stations.length-1,i+1)];
+        let mx=a.rx+b.rx, mz=a.rz+b.rz;
+        const L=Math.hypot(mx,mz);
+        if(L<0.3) return [_stations[i].rx,_stations[i].rz,1];
+        mx/=L; mz/=L;
+        return [mx,mz,1/Math.max(0.6,mx*_stations[i].rx+mz*_stations[i].rz)];
+    };
     let prev = null;
     for(let i=0;i<=stepsCount;i++){
-        const s = path.total*i/stepsCount;
-        const p = samplePath(path, s, false);
-        const rx=-p.tz, rz=p.tx;
+        const s = _stations[i].s;
+        const p = _stations[i].p;
+        const _mt=_miter(i);
+        const rx=_mt[0], rz=_mt[1], _msc=_mt[2];
         const dEnd=Math.min(s,path.total-s);
         let hw=halfW;
         if(dEnd<FLARE_LEN){
             const tgt=(s<path.total/2)?flare0:flare1;
             if(tgt>hw) hw=tgt+(hw-tgt)*(dEnd/FLARE_LEN);
         }
+        hw*=_msc;
+        // v80: дорога к арке не шире самой арки
+        hw=Math.min(hw, archNarrowHW(p.x,p.z,hw));
         const lx=p.x-rx*hw, lz=p.z-rz*hw;
         const rxp=p.x+rx*hw, rzp=p.z+rz*hw;
-        const ly = (elevate ? elevate(lx,lz) : getRoadY(lx,lz)) + liftY;
-        const ry = (elevate ? elevate(rxp,rzp) : getRoadY(rxp,rzp)) + liftY;
+        let ly = (elevate ? elevate(lx,lz) : getRoadY(lx,lz)) + liftY;
+        let ry = (elevate ? elevate(rxp,rzp) : getRoadY(rxp,rzp)) + liftY;
+        if(!street.bridge){ const _rtx=(rxp-lx), _rtz=(rzp-lz), _rl=Math.hypot(_rtx,_rtz)||1; const _dx=_rtx/_rl, _dz=_rtz/_rl; const _ap1=deckApproachY(lx,lz,_dx,_dz); if(_ap1!==null) ly=Math.max(ly,_ap1); const _ap2=deckApproachY(rxp,rzp,_dx,_dz); if(_ap2!==null) ry=Math.max(ry,_ap2); const _dy1=deckSnapY(lx,lz,_dx,_dz); if(_dy1!==null) ly=_dy1; const _dy2=deckSnapY(rxp,rzp,_dx,_dz); if(_dy2!==null) ry=_dy2; }
         const cur = {p, l:{x:lx,y:ly,z:lz}, r:{x:rxp,y:ry,z:rzp}};
 
         if(prev){
             const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
-            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(doClip && insideHigherRoad(midX,midZ,street.cls,street)) && !solidBuildingAt(midX,midZ) && !solidBuildingAt(prev.p.x,prev.p.z) && !solidBuildingAt(cur.p.x,cur.p.z) && !(street.bridge&&street.cls==='ped'&&pedCoveredByBridge(midX,midZ,street.path))){
-                const verts=[prev.l.x,prev.l.y,prev.l.z, prev.r.x,prev.r.y,prev.r.z, cur.l.x,cur.l.y,cur.l.z, cur.r.x,cur.r.y,cur.r.z];
+            if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(street.bridge&&street.cls==='ped'&&pedCoveredByBridge(midX,midZ,street.path))){
+                // v80: полоса доводится до препятствия клипом — стыки без швов и земли
+                const _rTest=(t)=>{
+                    const _qx=prev.p.x+(cur.p.x-prev.p.x)*t, _qz=prev.p.z+(cur.p.z-prev.p.z)*t;
+                    return (doClip&&insideHigherRoad(_qx,_qz,street.cls,street))||solidBuildingAt(_qx,_qz);
+                };
+                const _tR2=stripClipT(_rTest)||[0,0];
+                const _L=(a,b)=>a+(b-a)*_tR2[0], _L2=(a,b)=>a+(b-a)*_tR2[1];
+                const verts=[_L(prev.l.x,cur.l.x),_L(prev.l.y,cur.l.y),_L(prev.l.z,cur.l.z), _L(prev.r.x,cur.r.x),_L(prev.r.y,cur.r.y),_L(prev.r.z,cur.r.z), _L2(prev.l.x,cur.l.x),_L2(prev.l.y,cur.l.y),_L2(prev.l.z,cur.l.z), _L2(prev.r.x,cur.r.x),_L2(prev.r.y,cur.r.y),_L2(prev.r.z,cur.r.z)];
                 merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
             }
         }
@@ -2339,34 +2512,77 @@ function insideAnyRoad(x,z,exclude){
     }
     return false;
 }
+// v79: клип полосы по параметру t вместо дропа квада: [t0,t1] видимой части или null.
+// Убирает просветы на стыках: полоса доводится до препятствия, а не рвется целым куском.
+function stripClipT(testFull){
+    try{
+        const a=testFull(0), b=testFull(1);
+        if(a&&b) return null;
+        if(!a&&!b) return [0,1];
+        const pull=(Pb,Qb)=>{ let lo=0,hi=1; // v84: 4 итерации
+            for(let k=0;k<4;k++){ const m=(lo+hi)/2; if(testFull(Pb+(Qb-Pb)*m)) lo=m; else hi=m; }
+            return hi; };
+        if(a) return [pull(0,1),1];
+        return [0,1-pull(1,0)];
+    }catch(e){ return [0,1]; }
+}
 function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW){
     if(street.cls!=='main' && street.cls!=='service') return;
     const path = street.path;
     if(path.total<0.3) return;
     const effW = Math.max(street.width, street.cls==='main'?6:5);
     const swW = (forceW!==undefined)?forceW:(street.cls==='main'?2.2:1.6);
-    const gap = 0.25;
+    const gap = street.bridge?0:-0.35;
     // Тротуары моста (пролёт над дорогами) не режем; обычные — режем.
     const doClipSw = !street.bridge;
     const stepLen = 3.5;
     const stepsCount = Math.max(2, Math.min(400, Math.round(path.total/stepLen)));
+    const _stations=[];
+    for(let _si=0;_si<=stepsCount;_si++){
+        const _ss = path.total*_si/stepsCount;
+        const _spp = samplePath(path, _ss, false);
+        _stations.push({s:_ss,p:_spp,rx:-_spp.tz,rz:_spp.tx});
+    }
+    const _miter=(i)=>{
+        if(_stations.length<2) return [_stations[0].rx,_stations[0].rz,1];
+        const a=_stations[Math.max(0,i-1)], b=_stations[Math.min(_stations.length-1,i+1)];
+        let mx=a.rx+b.rx, mz=a.rz+b.rz;
+        const L=Math.hypot(mx,mz);
+        if(L<0.3) return [_stations[i].rx,_stations[i].rz,1];
+        mx/=L; mz/=L;
+        return [mx,mz,1/Math.max(0.6,mx*_stations[i].rx+mz*_stations[i].rz)];
+    };
     for(const side of [-1,1]){
         let prev = null;
         for(let i=0;i<=stepsCount;i++){
-            const s = path.total*i/stepsCount;
-            const p = samplePath(path, s, false);
-            const rx=-p.tz, rz=p.tx;
-            const inOff = side*(effW/2+gap), outOff = side*(effW/2+gap+swW);
+            const s = _stations[i].s;
+            const p = _stations[i].p;
+            const _mt=_miter(i);
+            const rx=_mt[0], rz=_mt[1], _msc=_mt[2];
+            // v80: у арок тротуар идет по суженной дороге
+            const _eWn=archNarrowHW(p.x,p.z,effW);
+            const inOff = side*(_eWn/2+gap)*_msc, outOff = side*(_eWn/2+gap+swW)*_msc;
             const ax=p.x+rx*inOff, az=p.z+rz*inOff;
             const bx=p.x+rx*outOff, bz=p.z+rz*outOff;
             // Тротуар — бордюр чуть выше проезжей части (+0.08 к дороге)
-            const ay=(elevate?elevate(ax,az):getRoadY(ax,az))+0.06;
-            const by=(elevate?elevate(bx,bz):getTerrainY(bx,bz))+0.02;
+            let ay=(street.bridge&&elevate)?elevate(ax,az):getRoadY(ax,az);
+            let by=(street.bridge&&elevate)?elevate(bx,bz):getTerrainY(bx,bz)+0.05;
+            if(!street.bridge){ const _ap1=deckApproachY(ax,az,p.tx,p.tz); if(_ap1!==null) ay=Math.max(ay,_ap1); const _ap2=deckApproachY(bx,bz,p.tx,p.tz); if(_ap2!==null) by=Math.max(by,_ap2); const _dy1=deckSnapY(ax,az,p.tx,p.tz); if(_dy1!==null) ay=_dy1; const _dy2=deckSnapY(bx,bz,p.tx,p.tz); if(_dy2!==null) by=_dy2; }
             const cur={p,ax,ay,az,bx,by,bz};
             if(prev){
                 const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
-                if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(doClipSw && insideAnyRoad(midX,midZ,street)) && !solidBuildingAt((prev.ax+cur.ax)/2,(prev.az+cur.az)/2) && !solidBuildingAt((prev.bx+cur.bx)/2,(prev.bz+cur.bz)/2)){
-                    const verts=[prev.ax,prev.ay,prev.az, prev.bx,prev.by,prev.bz, cur.ax,cur.ay,cur.az, cur.bx,cur.by,cur.bz];
+                if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1){
+                    // v79: полоса доводится до препятствия (дорога/стена/арка), дыр нет
+                    const _swTest=(t)=>{
+                        const _cx=(prev.ax+prev.bx)/2+(((cur.ax+cur.bx)/2-(prev.ax+prev.bx)/2)*t);
+                        const _cz=(prev.az+prev.bz)/2+(((cur.az+cur.bz)/2-(prev.az+prev.bz)/2)*t);
+                        const _ax2=prev.ax+(cur.ax-prev.ax)*t, _az2=prev.az+(cur.az-prev.az)*t;
+                        const _bx2=prev.bx+(cur.bx-prev.bx)*t, _bz2=prev.bz+(cur.bz-prev.bz)*t;
+                        return (doClipSw&&insideAnyRoad(_cx,_cz,street))||solidBuildingAt(_cx,_cz)||solidBuildingAt(_ax2,_az2)||solidBuildingAt(_bx2,_bz2)||archFloorAt(_cx,_cz)!==null||driveAt(_cx,_cz)||driveAt(_ax2,_az2)||driveAt(_bx2,_bz2);
+                    };
+                    const _tR=stripClipT(_swTest)||[0,0];
+                    const _L=(a,b)=>a+(b-a)*_tR[0], _L2=(a,b)=>a+(b-a)*_tR[1];
+                    const verts=[_L(prev.ax,cur.ax),_L(prev.ay,cur.ay),_L(prev.az,cur.az), _L(prev.bx,cur.bx),_L(prev.by,cur.by),_L(prev.bz,cur.bz), _L2(prev.ax,cur.ax),_L2(prev.ay,cur.ay),_L2(prev.az,cur.az), _L2(prev.bx,cur.bx),_L2(prev.by,cur.by),_L2(prev.bz,cur.bz)];
                     merger.add(verts,side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],[1,1,1]); // v23: side=-1 был невидим
                 }
             }
@@ -2409,10 +2625,11 @@ function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
                         const pbx=prev.p.x+prev.rx*i1, pbz=prev.p.z+prev.rz*i1;
                         const cax=cur.p.x+cur.rx*i0, caz=cur.p.z+cur.rz*i0;
                         const cbx=cur.p.x+cur.rx*i1, cbz=cur.p.z+cur.rz*i1;
-                        const yay=(elevate?elevate(pax,paz):getRoadY(pax,paz))+0.09;
-                        const yby=(elevate?elevate(pbx,pbz):getRoadY(pbx,pbz))+0.09;
-                        const ycy=(elevate?elevate(cax,caz):getRoadY(cax,caz))+0.09;
-                        const ydy=(elevate?elevate(cbx,cbz):getRoadY(cbx,cbz))+0.09;
+                        let yay=(elevate?elevate(pax,paz):getRoadY(pax,paz))+0.09;
+                        let yby=(elevate?elevate(pbx,pbz):getRoadY(pbx,pbz))+0.09;
+                        let ycy=(elevate?elevate(cax,caz):getRoadY(cax,caz))+0.09;
+                        let ydy=(elevate?elevate(cbx,cbz):getRoadY(cbx,cbz))+0.09;
+                        { const _d1=deckSnapY(pax,paz,cur.p.tx,cur.p.tz); if(_d1!==null) yay=_d1+0.01; const _d2=deckSnapY(pbx,pbz,cur.p.tx,cur.p.tz); if(_d2!==null) yby=_d2+0.01; const _d3=deckSnapY(cax,caz,cur.p.tx,cur.p.tz); if(_d3!==null) ycy=_d3+0.01; const _d4=deckSnapY(cbx,cbz,cur.p.tx,cur.p.tz); if(_d4!==null) ydy=_d4+0.01; }
                         merger.add([pax,yay,paz, pbx,yby,pbz, cax,ycy,caz, cbx,ydy,cbz],side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],col); // v23
                     }
                 }
@@ -2422,7 +2639,36 @@ function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
     }
 }
 
-function addMarkingsClipped(merger, street, x0,x1,z0,z1){
+// v78: конец разметки ровно по краю пересекаемой дороги (укоротить/удлинить,
+// на чужом полотне не рисовать; кусок между двумя стыками не нужен)
+function markClip(street,ax,az,bx,bz){
+    try{
+        // v79: любое препятствие (чужое полотно вплоть до кромки, стены, зона перекрестка)
+        // режет линию по границе; оба конца внутри = не рисовать
+        const info=(x,z)=>{
+            if(solidBuildingAt(x,z)||insideJunction(x,z)) return true;
+            return insideAnyRoad(x,z,street);
+        };
+        const ia=info(ax,az), ib=info(bx,bz);
+        if(ia&&ib) return null;
+        // v79: середина внутри препятствия (касательный проход) — не рисовать
+        if(!ia&&!ib&&info((ax+bx)/2,(az+bz)/2)) return null;
+        const pull=(P,Q)=>{ // v84: 4 итерации достаточно (точность ~0.2м на кваде 3.5м)
+            let lo=0, hi=1;
+            for(let k=0;k<4;k++){
+                const m=(lo+hi)/2;
+                const mx=P.x+(Q.x-P.x)*m, mz=P.z+(Q.z-P.z)*m;
+                if(info(mx,mz)) lo=m; else hi=m;
+            }
+            return {x:P.x+(Q.x-P.x)*hi, z:P.z+(Q.z-P.z)*hi};
+        };
+        let A={x:ax,z:az}, B={x:bx,z:bz};
+        if(ia&&!ib) A=pull(A,B);
+        else if(ib&&!ia) B=pull(B,A);
+        return [A.x,A.z,B.x,B.z];
+    }catch(e){ return [ax,az,bx,bz]; }
+}
+function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
     const path = street.path;
     // Реальная ширина дорожной разметки — ~10-15 см, а не почти метр,
     // как было раньше (0.85 выглядело как жирная белая полоса-ошибка).
@@ -2437,12 +2683,20 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1){
                 const pa=samplePath(path,sa,false), pb=samplePath(path,sb,false);
                 const midX=(pa.x+pb.x)/2, midZ=(pa.z+pb.z)/2;
                 if(midX<x0||midX>=x1||midZ<z0||midZ>=z1) continue;
-                if(insideAnyRoad(midX,midZ,street)) continue;
-                if(solidBuildingAt(midX,midZ)) continue;
+                // v79: квад целиком не дропаем (это и давало просветы) — markClip обрежет концы по границе
                 const ra=-pa.tz, rza=pa.tx, rb=-pb.tz, rzb=pb.tx;
-                const ax=pa.x+ra*perpOffset, az=pa.z+rza*perpOffset;
-                const bx=pb.x+rb*perpOffset, bz=pb.z+rzb*perpOffset;
-                const ay=getRoadY(ax,az)+yOff, by=getRoadY(bx,bz)+yOff;
+                // v80: у арок линии идут по суженной дороге
+                const _bHW=Math.max(street.width, street.cls==='main'?6:5)/2;
+                const _oA=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHW(pa.x,pa.z,_bHW)-0.35));
+                const _oB=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHW(pb.x,pb.z,_bHW)-0.35));
+                let ax=pa.x+ra*_oA, az=pa.z+rza*_oA;
+                let bx=pb.x+rb*_oB, bz=pb.z+rzb*_oB;
+                const _mc=markClip(street,ax,az,bx,bz);
+                if(!_mc) continue;
+                ax=_mc[0]; az=_mc[1]; bx=_mc[2]; bz=_mc[3];
+                const _ay0=(elevate?elevate(ax,az):getRoadY(ax,az)), _by0=(elevate?elevate(bx,bz):getRoadY(bx,bz));
+                const _dy1=deckSnapY(ax,az,pa.tx,pa.tz), _dy2=deckSnapY(bx,bz,pb.tx,pb.tz);
+                const ay=((!street.bridge&&_dy1!==null)?_dy1:_ay0)+yOff, by=((!street.bridge&&_dy2!==null)?_dy2:_by0)+yOff;
                 const wxA=ra*markW/2, wzA=rza*markW/2, wxB=rb*markW/2, wzB=rzb*markW/2;
                 const verts=[ax-wxA,ay,az-wzA, ax+wxA,ay,az+wzA, bx-wxB,by,bz-wzB, bx+wxB,by,bz+wzB];
                 merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
@@ -2524,12 +2778,12 @@ function loadChunkRoads(cx,cz){
             targetMerger = mergerMain;
         }
 
-        addRoadRibbonClipped(targetMerger, effStreet, elevateFn, x0,x1,z0,z1, street.cls==='service'?0.08:(street.cls==='ped'?(street.deckFlush?0:0.08):0));
+        addRoadRibbonClipped(targetMerger, effStreet, elevateFn, x0,x1,z0,z1, street.bridge?0:(street.cls==='service'?0.08:(street.cls==='ped'?(street.deckFlush?0:0.08):0)));
         if((street.cls==='main'||street.cls==='service') && !street.bridge) addSidewalkRibbonsClipped(mergerSidewalk, street, elevateFn, x0,x1,z0,z1);
         // Тротуары моста: то же полотно, светло-серые полосы 1.2м по бокам.
         if(street.bridge && (street.cls==='main'||street.cls==='service')) addSidewalkRibbonsClipped(mergerSidewalk, effStreet, elevateFn, x0,x1,z0,z1, 1.2);
         if(street.cls==='ped' && !street.bridge) addPedEdgeFadeClipped(mergerPedEdge, street, elevateFn, x0,x1,z0,z1);
-        if(street.cls==='main' && !street.bridge) addMarkingsClipped(mergerMark, street, x0,x1,z0,z1);
+        if(street.cls==='main') addMarkingsClipped(mergerMark, effStreet, x0,x1,z0,z1, elevateFn);
     }
 
     if(!any) return null;
@@ -2672,8 +2926,11 @@ function drawCrosswalk(merger, cx, cz, tx, tz, roadWidth){
     for(let i=0;i<stripeCount;i++){
         const off=(i-(stripeCount-1)/2)*1.05;
         const px=cx+rx*off, pz=cz+rz*off;
+
         if(solidBuildingAt(px,pz)) continue;
-        const y=getRoadY(px,pz)+0.025;
+        if(roadClearance(px,pz)>1.0) continue;
+        const _dzc=deckSnapY(px,pz,tx,tz);
+        const y=(_dzc!==null?_dzc:getRoadY(px,pz))+0.025;
         const verts=[
             px-tx*halfL-rx*halfW,y,pz-tz*halfL-rz*halfW, px-tx*halfL+rx*halfW,y,pz-tz*halfL+rz*halfW,
             px+tx*halfL-rx*halfW,y,pz+tz*halfL-rz*halfW, px+tx*halfL+rx*halfW,y,pz+tz*halfL+rz*halfW
@@ -3047,6 +3304,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
                 if(tx2<x0||tx2>=x1||tz2<z0||tz2>=z1) continue;
                 if(!withinDistrict(tx2,tz2,4)) continue;
                 if(tooCloseToAnyStreet(tx2,tz2,1.2,null)) continue;
+                if(onRails(tx2,tz2,1.0)) continue;
                 if(circleHitsBuilding({x:tx2,z:tz2},1.0)) continue;
                 if(archFloorAt(tx2,tz2)!==null) continue;
                 if(nearTreePoint(tx2,tz2,7)) continue;
@@ -3061,6 +3319,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             // Финальная проверка в момент загрузки чанка: дерево не должно
             // оказаться на полотне НИКАКОЙ дороги (включая пересекающую).
             if(tooCloseToAnyStreet(t.x,t.z,1.8,null)) continue;
+            if(onRails(t.x,t.z,1.0)) continue;
             if(circleHitsBuilding({x:t.x,z:t.z},1.0)) continue;
             treeList.push(treeParams(t.x,t.z));
         }
@@ -3075,6 +3334,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
         function putTree(tx,tz){
             if(!withinDistrict(tx,tz,4)) return;
             if(tooCloseToAnyStreet(tx,tz,2.9,null)) return;
+            if(onRails(tx,tz,1.2)) return;
             if(circleHitsBuilding({x:tx,z:tz},1.0)) return;
             if(archFloorAt(tx,tz)!==null) return;
             // У арок не кучкуем: ни к уличным деревьям, ни друг к другу
@@ -3204,83 +3464,641 @@ function moverPose(r,dt){
     const heading=Math.atan2(p.tx*r.dir,p.tz*r.dir);
     const fx=Math.sin(heading), fz=Math.cos(heading);
     const fY=computeDrivingY(x+fx*1.48,z+fz*1.48,heading), bY=computeDrivingY(x-fx*1.48,z-fz*1.48,heading);
-    const pitch=-Math.atan2(fY-bY,2.96);
+    const pitch=Math.max(-0.4,Math.min(0.4,-Math.atan2(fY-bY,2.96)));
     const y=computeDrivingY(x,z,heading,r.y);
+    const _rRx=-fz, _rRz=fx;
+    const _rY=computeDrivingY(x+_rRx*0.85,z+_rRz*0.85,heading), _lY=computeDrivingY(x-_rRx*0.85,z-_rRz*0.85,heading);
+    const _roll=onBridgeDeck(x,z,y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(_lY-_rY,1.7)));
     r.x=x; r.z=z; r.y=y;
-    _pkE.set(pitch,heading,0,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(x,y,z); if(typeof r!=='undefined'&&r&&r.detail){ _pkS.set(0.67,0.67,0.67); } else { _pkS.set(1,1,1); }
+    _pkE.set(pitch,heading,_roll,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(x,y,z); if(typeof r!=='undefined'&&r&&r.detail){ _pkS.set(0.67,0.67,0.67); } else { _pkS.set(1,1,1); }
     _pkM.compose(_pkP,_pkQ,_pkS);
-}
-function parkMoverBack(r,ri,recs,parkArr,ckey){
-    const p0=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
-    const heading=Math.atan2(p0.tx*r.dir,p0.tz*r.dir);
-    hideInstance(r.bodyIM,r.darkIM,r.iid);
-    _pkE.set(0,heading,0,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(r.x,r.y,r.z); if(r.detail){ _pkS.set(0.67,0.67,0.67); } else { _pkS.set(1,1,1); }
-    _pkM.compose(_pkP,_pkQ,_pkS);
-    r.bodyIM.setMatrixAt(r.iid,_pkM); r.darkIM.setMatrixAt(r.iid,_pkM);
-    r.bodyIM.instanceMatrix.needsUpdate=true; r.darkIM.instanceMatrix.needsUpdate=true;
-    let _px=r.x, _pz=r.z, _py=r.y;
-    { const _rx=-p0.tz, _rz=p0.tx;
-      for(const _dd of [3,4,5,6]){
-        for(const _sg of [1,-1]){
-          const _nx=r.x+_rx*_dd*_sg, _nz=r.z+_rz*_dd*_sg;
-          if(isOnRoad(_nx,_nz)) continue;
-          if(getTerrainY(_nx,_nz)<WATER_LEVEL+0.2) continue;
-          if(circleHitsBuilding({x:_nx,z:_nz},2.0)) continue;
-          _px=_nx; _pz=_nz; _py=getRoadY(_nx,_nz); break;
-        }
-        if(_px!==r.x) break;
-      } }
-    if(_px===r.x&&_pz===r.z){ recs.splice(ri,1); return; }
-    _pkP.set(_px,_py,_pz);
-    _pkM.compose(_pkP,_pkQ,_pkS);
-    r.bodyIM.setMatrixAt(r.iid,_pkM); r.darkIM.setMatrixAt(r.iid,_pkM);
-    if(parkArr) parkArr.push({x:_px,z:_pz,x0:_px,z0:_pz,y:_py,facing:heading,pitch:0,bodyIM:r.bodyIM,darkIM:r.darkIM,iid:r.iid,ck:ckey,detail:!!r.detail,convT:performance.now()/1000});
-    recs.splice(ri,1);
 }
 // v50: тупик улицы — перерождение на другой улице, трафик визуально никогда не останавливается
-function respawnMover(r){
+// v53: очередь вместо стакинга — проверка занятости полосы впереди
+// v59: рельсовый транспорт — трамвай и локомотивы: только свои линии,
+// абсолютный приоритет, не останавливаются никогда
+const railVehicles=[];
+function railLen(flat){ let L=0; for(let i=1;i<flat.length/2;i++) L+=Math.hypot(flat[i*2]-flat[(i-1)*2],flat[i*2+1]-flat[(i-1)*2+1]); return L; }
+function railRoute(kind,idx){
+    const flat=RAIL_DATA[kind][idx];
+    const cum=[0]; let total=0;
+    for(let i=1;i<flat.length/2;i++){ total+=Math.hypot(flat[i*2]-flat[(i-1)*2],flat[i*2+1]-flat[(i-1)*2+1]); cum.push(total); }
+    return {flat,cum,total};
+}
+function railAt(route,s){
+    s=Math.max(0,Math.min(route.total,s));
+    const cum=route.cum, flat=route.flat, n=flat.length/2;
+    let lo=1, hi=n-1;
+    while(lo<hi){ const mid=(lo+hi)>>1; if(cum[mid]<s) lo=mid+1; else hi=mid; }
+    const i=Math.max(1,lo);
+    const l=cum[i]-cum[i-1]||1, tt=(s-cum[i-1])/l;
+    const x=flat[(i-1)*2]+(flat[i*2]-flat[(i-1)*2])*tt;
+    const z=flat[(i-1)*2+1]+(flat[i*2+1]-flat[(i-1)*2+1])*tt;
+    const dx=flat[i*2]-flat[(i-1)*2], dz=flat[i*2+1]-flat[(i-1)*2+1], L=Math.hypot(dx,dz)||1;
+    return {x,z,tx:dx/L,tz:dz/L};
+}
+let tramBodyIM=null, tramWinIM=null, tramMastIM=null, tramBarIM=null, tramRoofIM=null, tramEndIM=null, wheelIM=null;
+function setRailWheel(im,idx,x,y,z,yaw,spin,pitch,roll){
+    _rvE.set((spin||0)+(pitch||0),yaw,roll||0,'YXZ'); _rvQ.setFromEuler(_rvE); _rvP.set(x,y,z);
+    _rvM.compose(_rvP,_rvQ,_rvS); im.setMatrixAt(idx,_rvM);
+}
+let locoIM=null, locoCabIM=null, wagonIM=null;
+const _rvM=new THREE.Matrix4(), _rvQ=new THREE.Quaternion(), _rvE=new THREE.Euler(), _rvP=new THREE.Vector3(), _rvS=new THREE.Vector3(1,1,1);
+function setRailPart(im,idx,x,y,z,yaw,pitch,roll){
+    _rvE.set(pitch||0,yaw,roll||0,'YXZ'); _rvQ.setFromEuler(_rvE); _rvP.set(x,y,z);
+    _rvM.compose(_rvP,_rvQ,_rvS); im.setMatrixAt(idx,_rvM);
+}
+function railIMsDirty(){
     try{
-        const px=(typeof playerCar!=='undefined'&&playerCar)?playerCar.position.x:0;
-        const pz=(typeof playerCar!=='undefined'&&playerCar)?playerCar.position.z:0;
-        for(let a=0;a<12;a++){
-            const st=STREETS[(Math.random()*STREETS.length)|0];
-            if(!st||st.bridge) continue;
-            if(st.cls!=='main'&&st.cls!=='service') continue;
-            if(!st.path||!(st.path.total>=25)) continue;
-            const dir=st.oneWay?1:(Math.random()<0.5?1:-1);
-            const s=Math.random()*st.path.total;
-            const p=samplePath(st.path,s,false);
-            const mag=laneOffsetMagnitude(st)*dir;
-            const x=p.x+(-p.tz)*mag, z=p.z+p.tx*mag;
-            if(circleHitsBuilding({x,z},BODY_RADIUS+0.4)) continue;
-            if(a<8){ const dx=x-px, dz=z-pz; if(dx*dx+dz*dz<100*100) continue; }
-            r.street=st; r.dir=dir; r.s=s; r.speed=7+Math.random()*3; r.ox=0; r.oz=0; r.prevStIdx=st._idx;
-            r.convT=performance.now()/1000;
-            moverPose(r,0);
-            r.bodyIM.setMatrixAt(r.iid,_pkM); r.darkIM.setMatrixAt(r.iid,_pkM);
-            r.bodyIM.instanceMatrix.needsUpdate=true; r.darkIM.instanceMatrix.needsUpdate=true;
-            return true;
+        if(typeof tramRoofIM!=='undefined'&&tramRoofIM) tramRoofIM.instanceMatrix.needsUpdate=true;
+        if(typeof tramEndIM!=='undefined'&&tramEndIM) tramEndIM.instanceMatrix.needsUpdate=true;
+        if(typeof wheelIM!=='undefined'&&wheelIM) wheelIM.instanceMatrix.needsUpdate=true;
+    }catch(e){}
+    try{
+        if(tramBodyIM) tramBodyIM.instanceMatrix.needsUpdate=true;
+        if(tramWinIM) tramWinIM.instanceMatrix.needsUpdate=true;
+        if(tramMastIM) tramMastIM.instanceMatrix.needsUpdate=true;
+        if(tramBarIM) tramBarIM.instanceMatrix.needsUpdate=true;
+        if(locoIM) locoIM.instanceMatrix.needsUpdate=true;
+        if(locoCabIM) locoCabIM.instanceMatrix.needsUpdate=true;
+        if(wagonIM) wagonIM.instanceMatrix.needsUpdate=true;
+    }catch(e){}
+}
+
+
+
+function createRailVehicles(){
+    try{
+        if(typeof RAIL_DATA==='undefined'||!RAIL_DATA) return;
+        const pick=(kind,n)=>{
+            const a2=RAIL_DATA[kind].map((f,i)=>({i,L:railLen(f)}));
+            a2.sort((a,b)=>b.L-a.L);
+            return a2.slice(0,n);
+        };
+        const _tm=(c)=>new THREE.MeshLambertMaterial({color:c});
+        // v81: составы из всех разновидностей моделей (высокий/ультра)
+        // v82: скоростной целиком + товарный (желтые головы, внутри cwoc/cw/lw вперемешку)
+        var TRAIN_CONSISTS=[
+            ['hsf','hsw','hsw','hsw','hsw','hsw','hsf'],
+            ['cf','MIX','MIX','MIX','MIX','MIX','cf']
+        ];
+        function trainMix(){
+            const pool=['cwoc','cw','lw'];
+            const a=['cwoc','cw','lw',pool[(Math.random()*3)|0],pool[(Math.random()*3)|0]];
+            for(let i=a.length-1;i>0;i--){ const j=(Math.random()*(i+1))|0; const t=a[i]; a[i]=a[j]; a[j]=t; }
+            return a;
+        }
+        const _glass=new THREE.MeshLambertMaterial({color:0xbfd9e5});
+        const _dark=new THREE.MeshLambertMaterial({color:0x222222});
+        const _green=new THREE.MeshLambertMaterial({color:0x2e6b34});
+        const _brown=new THREE.MeshLambertMaterial({color:0x7a5230});
+        let _ti=0, _li=0, _wi=0;
+        const _tspots=[];
+        try{
+            const _tlines=[];
+            RAIL_DATA.tram.forEach((f,li)=>{
+                const L=railLen(f);
+                if(L<80) return;
+                const pts=[];
+                for(let q=0;q<f.length;q+=2) pts.push([f[q],f[q+1]]);
+                _tlines.push({li,L,pts,used:false,chained:false});
+            });
+            for(let a=0;a<_tlines.length;a++){
+                if(_tlines[a].used) continue;
+                for(let b=a+1;b<_tlines.length;b++){
+                    if(_tlines[b].used) continue;
+                    const A=_tlines[a], B=_tlines[b];
+                    if(Math.abs(A.L-B.L)/Math.max(A.L,B.L)>0.4) continue;
+                    const sP=(A.pts.length<B.pts.length)?A.pts:B.pts;
+                    const lP=(A.pts.length<B.pts.length)?B.pts:A.pts;
+                    let ins=0;
+                    for(const p of sP){
+                        let m=1e9;
+                        for(let q=0;q<lP.length-1;q++){
+                            const ax=lP[q][0],az=lP[q][1],bx=lP[q+1][0],bz=lP[q+1][1];
+                            const dx=bx-ax,dz=bz-az,L2=dx*dx+dz*dz||1e-9;
+                            let t=((p[0]-ax)*dx+(p[1]-az)*dz)/L2; t=Math.max(0,Math.min(1,t));
+                            const dd=Math.hypot(p[0]-(ax+dx*t),p[1]-(az+dz*t));
+                            if(dd<m) m=dd;
+                        }
+                        if(m<2.5) ins++;
+                    }
+                    if(ins/sP.length>0.8) (A.L>=B.L?B:A).used=true;
+                }
+            }
+            const _active=_tlines.filter(l=>!l.used);
+            const _endP=(ln,w)=>w===0?ln.pts[0]:ln.pts[ln.pts.length-1];
+            const _endT=(ln,w)=>{
+                const p=ln.pts, n=p.length;
+                const a=w===0?p[1]:p[n-1], b=w===0?p[0]:p[n-2];
+                const dx=a[0]-b[0], dz=a[1]-b[1], L=Math.hypot(dx,dz)||1;
+                return [dx/L,dz/L];
+            };
+            const _chains=[];
+            for(const ln of _active){
+                if(ln.chained) continue;
+                ln.chained=true;
+                const ch={pts:ln.pts.slice(),loop:false};
+                let grow=true;
+                while(grow){
+                    grow=false;
+                    const tip=ch.pts[ch.pts.length-1];
+                    const qn=ch.pts.length;
+                    const pa=ch.pts[qn-1], pb=ch.pts[qn-2];
+                    let tx=pa[0]-pb[0], tz=pa[1]-pb[1];
+                    const tl=Math.hypot(tx,tz)||1; tx/=tl; tz/=tl;
+                    let best=null, bd=8;
+                    for(const c of _active){
+                        if(c.chained) continue;
+                        for(const w of [0,1]){
+                            const p2=_endP(c,w);
+                            const d=Math.hypot(p2[0]-tip[0],p2[1]-tip[1]);
+                            if(d>bd||d<0.01) continue;
+                            const ct=_endT(c,w);
+                            if(tx*ct[0]+tz*ct[1]<(d<3?Math.cos(1.4):Math.cos(0.9))) continue;
+                            bd=d; best={c,w};
+                        }
+                    }
+                    if(best){
+                        best.c.chained=true;
+                        const add=best.w===0?best.c.pts.slice():best.c.pts.slice().reverse();
+                        add.shift();
+                        ch.pts=ch.pts.concat(add);
+                        grow=true;
+                    }
+                }
+                const f0=ch.pts[0], l0=ch.pts[ch.pts.length-1];
+                if(Math.hypot(f0[0]-l0[0],f0[1]-l0[1])<15&&ch.pts.length>6) ch.loop=true;
+                _chains.push(ch);
+            }
+            const _mkRoute=(pts)=>{
+                const flat=[];
+                for(const p of pts){ flat.push(p[0],p[1]); }
+                const cum=[0]; let total=0;
+                for(let i2=1;i2<flat.length/2;i2++){ total+=Math.hypot(flat[i2*2]-flat[(i2-1)*2],flat[i2*2+1]-flat[(i2-1)*2+1]); cum.push(total); }
+                return {flat,cum,total};
+            };
+            for(const ch of _chains){
+                let route=_mkRoute(ch.pts);
+                if(route.total<200) continue;
+                route.loop=ch.loop;
+                let vote=0;
+                for(let k2=0;k2<5;k2++){
+                    const idx=Math.min(Math.floor((k2+0.5)*ch.pts.length/5),ch.pts.length-1);
+                    const p0=ch.pts[idx], p1=ch.pts[Math.min(idx+1,ch.pts.length-1)];
+                    let dx=p1[0]-p0[0], dz=p1[1]-p0[1];
+                    const L=Math.hypot(dx,dz);
+                    if(L<1) continue;
+                    dx/=L; dz/=L;
+                    let best2=null, bd2=1e9;
+                    try{
+                        for(const st of queryStreets(p0[0],p0[1],15)){
+                            if(st.cls!=='main'&&st.cls!=='service') continue;
+                            const bb=st.bbox;
+                            if(p0[0]<bb.minX||p0[0]>bb.maxX||p0[1]<bb.minZ||p0[1]>bb.maxZ) continue;
+                            const s2=closestS(st.path,p0[0],p0[1]);
+                            const sp=samplePath(st.path,s2,false);
+                            const d=Math.hypot(p0[0]-sp.x,p0[1]-sp.z);
+                            if(d<bd2){ bd2=d; best2={st,sp}; }
+                        }
+                    }catch(e){}
+                    if(!best2||bd2>15) continue;
+                    const st=best2.st;
+                    let rdx=best2.sp.tx, rdz=best2.sp.tz;
+                    if(Math.abs(rdx*dx+rdz*dz)<0.75) continue;
+                    if(rdx*dx+rdz*dz<0){ rdx=-rdx; rdz=-rdz; }
+                    const rx=p0[0]-best2.sp.x, rz=p0[1]-best2.sp.z;
+                    let D=[rdx,rdz];
+                    if((rdx*rz-rdz*rx)<=0) D=[-rdx,-rdz];
+                    if(st.oneWay&&(D[0]*best2.sp.tx+D[1]*best2.sp.tz)<0) D=[-D[0],-D[1]];
+                    vote+=((D[0]*dx+D[1]*dz)>0?1:-1);
+                }
+                if(vote<=-2){
+                    ch.pts.reverse();
+                    route=_mkRoute(ch.pts);
+                    route.loop=ch.loop;
+                }
+                const n=Math.max(1,Math.floor(route.total/400));
+                for(let k=0;k<n;k++) _tspots.push({route,s:(k+0.5)*route.total/n,dir:1});
+            }
+        }catch(e){}
+        if(_tspots.length){
+            const N=_tspots.length;
+            tramBodyIM=new THREE.InstancedMesh(new THREE.BoxGeometry(2.0,2.6,11),_tm(0xc62828),N);
+            tramWinIM=new THREE.InstancedMesh(new THREE.BoxGeometry(2.08,0.9,10.2),_glass,N);
+            tramMastIM=new THREE.InstancedMesh(new THREE.BoxGeometry(0.12,2.0,0.12),_dark,N);
+            tramBarIM=new THREE.InstancedMesh(new THREE.BoxGeometry(1.8,0.08,0.35),_dark,N);
+            const _roofG=new THREE.CylinderGeometry(2.125,2.125,10.6,12,1,true,Math.PI-0.49,0.98); _roofG.rotateX(Math.PI/2);
+            tramRoofIM=new THREE.InstancedMesh(_roofG,_tm(0xc62828),N);
+            tramEndIM=new THREE.InstancedMesh(new THREE.BoxGeometry(1.7,0.9,0.12),_glass,N*2);
+            const _whG=new THREE.CylinderGeometry(0.4,0.4,0.25,10); _whG.rotateZ(Math.PI/2);
+            const _nWh=N*4+10*7*4;
+            wheelIM=new THREE.InstancedMesh(_whG,_dark,_nWh);
+            for(const im of [tramBodyIM,tramWinIM,tramMastIM,tramBarIM,tramRoofIM,tramEndIM,wheelIM]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(im); }
+            _tspots.forEach((sp,i)=>{
+                railVehicles.push({kind:'tram',route:sp.route,s:sp.s,dir:sp.dir,speed:12,lat:0,dwell:0,spin:0,idx:i,wheelBase:i*4,wheelZ:3.5,units:[{off:0,x:0,z:0,y:0}],x:0,z:0,fx:0,fz:1});
+            });
+        }
+        const _stX=-410, _stZ=1450;
+        const _stCands=[];
+        RAIL_DATA.rail.forEach((f,li)=>{
+            const L=railLen(f);
+            if(L<300||L>900) return;
+            let m=1e9;
+            for(let q=0;q<f.length-2;q+=2){
+                const ax=f[q],az=f[q+1],bx=f[q+2],bz=f[q+3];
+                const dx=bx-ax,dz=bz-az,L2=dx*dx+dz*dz||1e-9;
+                let t=((_stX-ax)*dx+(_stZ-az)*dz)/L2; t=Math.max(0,Math.min(1,t));
+                const dd=Math.hypot(_stX-(ax+dx*t),_stZ-(az+dz*t));
+                if(dd<m) m=dd;
+            }
+            if(m<400) _stCands.push({li,L,d:m});
+        });
+        _stCands.sort((a,b)=>a.d-b.d);
+        let rl=_stCands.slice(0,10).map((o,k)=>({i:o.li,L:o.L,spd:22+(k%3),group:'P'})); // v82: 10 скоростных
+        if(rl.length<10){ const fb=pick('rail',10-rl.length); for(const o of fb){ if(!rl.some(r=>r.i===o.i)) rl.push({i:o.i,L:o.L,spd:22,group:'P'}); } }
+        const _ptX=-356, _ptZ=-1715;
+        const _ptC=[];
+        try{
+            RAIL_DATA.rail.forEach((f,li)=>{
+                const L=railLen(f);
+                if(L<300) return;
+                if(rl.some(r=>r.i===li)) return;
+                let m=1e9;
+                for(let q=0;q<f.length-2;q+=2){
+                    const ax=f[q],az=f[q+1],bx=f[q+2],bz=f[q+3];
+                    const dx=bx-ax,dz=bz-az,L2=dx*dx+dz*dz||1e-9;
+                    let t=((_ptX-ax)*dx+(_ptZ-az)*dz)/L2; t=Math.max(0,Math.min(1,t));
+                    const dd=Math.hypot(_ptX-(ax+dx*t),_ptZ-(az+dz*t));
+                    if(dd<m) m=dd;
+                }
+                if(m<1200) _ptC.push({li,L,d:m});
+            });
+        }catch(e){}
+        _ptC.sort((a,b)=>a.d-b.d);
+        for(const o of _ptC.slice(0,10)) rl.push({i:o.li,L:o.L,spd:12.5+((o.li||0)%4),group:'F'}); // v82: 10 товарных
+        { const _seen=new Set(); const _uniq=r=>{ if(_seen.has(r.i)) return false; _seen.add(r.i); return true; };
+          rl=[...rl.filter(r=>r.group==='P').filter(_uniq).slice(0,10),...rl.filter(r=>r.group==='F').filter(_uniq).slice(0,10)]; } // v82
+        let _locos=[], _wags=[];
+        for(const r of rl){
+            if(r.L<300) continue;
+            try{
+                const route=railRoute('rail',r.i);
+                // v81: интервалы по реальным длинам моделей
+                const _cons=(r.group==='F')?['cf',...trainMix(),'cf']:TRAIN_CONSISTS[0]; // v82: товарные у морвокзала, скоростные у вокзала
+                let _acc=0;
+                const units=_cons.map((mn,k)=>{
+                    const _inf=(typeof MODELS!=='undefined'&&MODELS.trains&&MODELS.trains[mn])||null;
+                    const _len=_inf?_inf.len:((k===0||k===_cons.length-1)?9:7);
+                    const _off=-(_acc+_len/2); _acc+=_len+0.6;
+                    return {isLoco:(k===0||k===_cons.length-1),off:_off,x:0,z:0,y:0,yawOff:(k===_cons.length-1?Math.PI:0),model:mn,hl:_len/2,hw:_inf?_inf.wid/2:1.15};
+                });
+                const v={kind:'train',route,s:route.total*(rl.indexOf(r)%2?0.7:0.3),dir:(rl.indexOf(r)%2?-1:1),speed:(r.spd||16),lat:0,dwell:0,spin:0,holdT:0,units,x:0,z:0,fx:0,fz:1};
+                railVehicles.push(v);
+                for(const u of units){ if(u.isLoco) _locos.push({v,u}); else _wags.push({v,u}); }
+            }catch(e){}
+        }
+        if(_locos.length){
+            locoIM=new THREE.InstancedMesh(new THREE.BoxGeometry(2.3,2.8,9),_green,_locos.length);
+            locoCabIM=new THREE.InstancedMesh(new THREE.BoxGeometry(2.34,1.0,2.6),_glass,_locos.length);
+            locoIM.frustumCulled=false; locoCabIM.frustumCulled=false;
+            locoIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage); locoCabIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            scene.add(locoIM); scene.add(locoCabIM);
+            _locos.forEach((o,i)=>{ o.u.locoI=i; o.u.wheelBase=tramBodyIM?((railVehicles.filter(v=>v.kind==='tram').length)*4+i*4):(i*4); o.u.wheelZ=3.0; });
+        }
+        if(_wags.length){
+            wagonIM=new THREE.InstancedMesh(new THREE.BoxGeometry(2.3,2.2,7),_brown,_wags.length);
+            wagonIM.frustumCulled=false; wagonIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            scene.add(wagonIM);
+            _wags.forEach((o,i)=>{ o.u.wagI=i; o.u.wheelBase=(tramBodyIM?((railVehicles.filter(v=>v.kind==='tram').length)*4+16):16)+i*4; o.u.wheelZ=2.2; });
+        }
+        for(const v of railVehicles) placeRailVehicle(v);
+        // v81: детальные поезда только на высоком/ультра, иначе упрощенные
+        buildDetailTrains();
+        applyTrainDetail();
+        try{ window.__railCount=railVehicles.length; console.log('[rail] vehicles:',railVehicles.length,'trams:',_tspots.length); }catch(e){}
+    }catch(e){}
+}
+function placeRailVehicle(v){
+    const isTram=(v.kind==='tram');
+    for(const u of v.units){
+        const p=railAt(v.route,v.s+u.off*v.dir);
+        const lat=v.lat||0;
+        const px=p.x+(-p.tz*v.dir)*lat, pz=p.z+(p.tx*v.dir)*lat;
+        const gy=getTerrainY(px,pz)+0.35;
+        const yaw=Math.atan2(p.tx*v.dir,p.tz*v.dir)+(u.yawOff||0);
+        u.x=px; u.z=pz; u.y=gy; u.yaw=yaw;
+        if(isTram){u.hl=5.5;u.hw=1.0;}else if(u.isLoco){u.hl=4.5;u.hw=1.15;}else{u.hl=3.5;u.hw=1.15;} u.yaw=yaw;
+        if(isTram){u.hl=5.5;u.hw=1.0;}else if(u.isLoco){u.hl=4.5;u.hw=1.15;}else{u.hl=3.5;u.hw=1.15;}
+        const fx=Math.sin(yaw), fz=Math.cos(yaw);
+        const cy=Math.cos(yaw), sy=Math.sin(yaw);
+        const _hl=isTram?5.5:(u.hl||(u.isLoco?4.5:3.5)); // v81: реальная половина длины
+        const _hF=getTerrainY(px+fx*_hl,pz+fz*_hl), _hB=getTerrainY(px-fx*_hl,pz-fz*_hl);
+        const _pitch=Math.atan2(_hB-_hF,2*_hl);
+        const _rx=-fz, _rz=fx;
+        const _hR=getTerrainY(px+_rx,pz+_rz), _hL=getTerrainY(px-_rx,pz-_rz);
+        const _roll=isTram?0:Math.atan2(_hR-_hL,2.0);
+        // v83: детальный юнит — один инстанс (переиспользуем общие темпы, без аллокаций)
+        if(u.trainIM){ _rvE.set(_pitch,yaw,_roll,'YXZ'); _rvQ.setFromEuler(_rvE); _rvP.set(px,gy+0.7,pz); _rvM.compose(_rvP,_rvQ,_rvS); u.trainIM.setMatrixAt(u.trainI,_rvM); u.trainIM.instanceMatrix.needsUpdate=true; }
+        const putWh=(base,hz)=>{
+            const offs=[[-0.675,hz],[0.675,hz],[-0.675,-hz],[0.675,-hz]];
+            for(let k=0;k<4;k++){
+                const lx=offs[k][0], lz=offs[k][1];
+                setRailWheel(wheelIM,base+k,px+lx*cy+lz*sy,gy+0.1,pz-lx*sy+lz*cy,yaw,v.spin||0,_pitch,_roll);
+            }
+        };
+        if(isTram){
+            setRailPart(tramBodyIM,v.idx,px,gy+1.45,pz,yaw,_pitch,_roll);
+            setRailPart(tramWinIM,v.idx,px,gy+2.05,pz,yaw,_pitch,_roll);
+            setRailPart(tramRoofIM,v.idx,px,gy-0.565,pz,yaw,_pitch,_roll);
+            setRailPart(tramEndIM,v.idx*2,px+fx*5.45,gy+2.05,pz+fz*5.45,yaw,_pitch,_roll);
+            setRailPart(tramEndIM,v.idx*2+1,px-fx*5.45,gy+2.05,pz-fz*5.45,yaw,_pitch,_roll);
+            setRailPart(tramMastIM,v.idx,px,gy+3.95,pz,yaw,_pitch,_roll);
+            setRailPart(tramBarIM,v.idx,px,gy+5.05,pz,yaw,_pitch,_roll);
+            putWh(v.wheelBase,u.wheelZ||3.5);
+        }else if(u.isLoco){
+            setRailPart(locoIM,u.locoI,px,gy+2.1,pz,yaw,_pitch,_roll);
+            setRailPart(locoCabIM,u.locoI,px+fx*2.2,gy+2.9,pz+fz*2.2,yaw,_pitch,_roll);
+            // v83: колеса упрощенки прячем один раз при переходе на детальную модель
+            if(u.trainIM&&u.trainIM.visible){ if(!u.wheelsHidden){ u.wheelsHidden=true; for(let _wk=0;_wk<4;_wk++) setRailWheel(wheelIM,u.wheelBase+_wk,0,-100,0,0,0,0,0); } }
+            else { u.wheelsHidden=false; putWh(u.wheelBase,u.wheelZ||3.0); }
+        }else{
+            setRailPart(wagonIM,u.wagI,px,gy+1.8,pz,yaw,_pitch,_roll);
+            if(u.trainIM&&u.trainIM.visible){ if(!u.wheelsHidden){ u.wheelsHidden=true; for(let _wk=0;_wk<4;_wk++) setRailWheel(wheelIM,u.wheelBase+_wk,0,-100,0,0,0,0,0); } }
+            else { u.wheelsHidden=false; putWh(u.wheelBase,u.wheelZ||2.2); }
+        }
+    }
+    railIMsDirty();
+    const f0=railAt(v.route,v.s);
+    v.x=f0.x; v.z=f0.z; v.fx=f0.tx*v.dir; v.fz=f0.tz*v.dir;
+}
+const trainGeoCache={};
+// v83: все части юнита слиты в одну геометрию с вершинными цветами — 1 инстанс на юнит,
+// 6 draw calls на все поезда вместо ~700 мешей (главная причина фризов на телефоне)
+const trainVertexMat=new THREE.MeshLambertMaterial({vertexColors:true});
+function trainUnitGeosMerged(name){
+    if(trainGeoCache[name]) return trainGeoCache[name];
+    const t=MODELS.trains[name];
+    const pos=[], idx=[], col=[];
+    for(const part of t.parts){
+        const p=b64F32(part.p), ix=b64U32(part.i);
+        const r=parseInt(part.c.slice(0,2),16)/255, g=parseInt(part.c.slice(2,4),16)/255, b=parseInt(part.c.slice(4,6),16)/255;
+        const base=pos.length/3;
+        for(let i=0;i<p.length;i++) pos.push(p[i]);
+        for(let i=0;i<ix.length;i++) idx.push(base+ix[i]);
+        for(let i=0;i<p.length/3;i++) col.push(r,g,b);
+    }
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    geo.userData.shared=true;
+    trainGeoCache[name]=geo; return geo;
+}
+const trainDetailIMs=[];
+function buildDetailTrains(){
+    try{
+        if(typeof MODELS==='undefined'||!MODELS.trains) return;
+        if(typeof detailedModels!=='undefined'&&!detailedModels) return;
+        if(trainDetailIMs.length) return; // уже построены, перестройка не нужна
+        const byType=new Map();
+        for(const v of railVehicles){
+            if(v.kind!=='train') continue;
+            for(const u of v.units){
+                if(!u.model||!MODELS.trains[u.model]) continue;
+                if(!byType.has(u.model)) byType.set(u.model,[]);
+                byType.get(u.model).push(u);
+            }
+        }
+        for(const entry of byType){
+            const im=new THREE.InstancedMesh(trainUnitGeosMerged(entry[0]),trainVertexMat,entry[1].length);
+            im.frustumCulled=false;
+            im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            im.visible=false;
+            scene.add(im);
+            trainDetailIMs.push(im);
+            entry[1].forEach((u,i)=>{ u.trainIM=im; u.trainI=i; });
         }
     }catch(e){}
-    try{ if(r.street.oneWay){ r.dir=1; r.s=Math.max(0,Math.min(r.street.path.total,r.s)); } else { r.dir=(r.dir||1)>0?-1:1; } }catch(e){}
+}
+function applyTrainDetail(){
+    try{
+        const det=(typeof detailedModels!=='undefined'&&detailedModels&&typeof MODELS!=='undefined'&&MODELS.trains);
+        if(typeof locoIM!=='undefined'&&locoIM){ locoIM.visible=!det; locoCabIM.visible=!det; }
+        if(typeof wagonIM!=='undefined'&&wagonIM){ wagonIM.visible=!det; }
+        for(const im of trainDetailIMs){ im.visible=!!det; }
+    }catch(e){}
+}
+function updateRailVehicles(dt){
+    for(const v of railVehicles){
+        if(v.kind==='train'&&!v.dwell){
+            const _px=v.x+v.fx*40, _pz=v.z+v.fz*40;
+            let _hold=false;
+            for(const o of railVehicles){
+                if(o===v||o.kind!=='train') continue;
+                for(const u of o.units){
+                    const dx=u.x-_px,dz=u.z-_pz;
+                    if(dx*dx+dz*dz>100) continue;
+                    const lon=dx*v.fx+dz*v.fz, lat=Math.abs(dx*(-v.fz)+dz*v.fx);
+                    if(lon>-5&&lon<45&&lat<3.0){ _hold=true; break; }
+                }
+                if(_hold) break;
+            }
+            if(_hold){ v.holdT=(v.holdT||0)+dt; if(v.holdT<10){ placeRailVehicle(v); continue; } }
+            v.holdT=0;
+        }
+        if(v.route.loop){ v.s=(v.s+v.speed*dt)%v.route.total; }
+        else if(v.dwell>0){ v.dwell-=dt; }
+        else{
+            v.s+=v.speed*v.dir*dt; v.spin=((v.spin||0)+v.speed*dt/0.4);
+            const minS=(v.kind==='train')?52:0, maxS=v.route.total-((v.kind==='train')?52:0);
+            if(v.s>=maxS){ v.s=maxS; v.dir=-1; v.dwell=(v.kind==='train')?8:0; }
+            else if(v.s<=minS){ v.s=minS; v.dir=1; v.dwell=(v.kind==='train')?8:0; }
+        }
+        placeRailVehicle(v);
+    }
+}
+// v59: помеха справа — кто должен уступить, останавливается и пропускает
+function yieldToRight(x,z,fx,fz,self){
+    try{
+        const _sy0=selfYOf(self);
+        if(_sy0!==null&&onBridgeDeck(x,z,_sy0)) return false;
+        const consider=(ox,oz,oy,ofx,ofz,moving,selfOy)=>{
+            if(Math.abs((oy||0)-(selfOy||0))>2.5) return false;
+            if(!moving) return false;
+            const dx=ox-x, dz=oz-z;
+            const d2=dx*dx+dz*dz;
+            if(d2>144||d2<0.5) return false;
+            const f=dx*fx+dz*fz;
+            if(f<-2||f>12) return false;
+            const rgt=fx*dz-fz*dx;
+            if(rgt<1.0) return false;
+            let dh=Math.atan2(ofx,ofz)-Math.atan2(fx,fz);
+            while(dh>Math.PI)dh-=Math.PI*2; while(dh<-Math.PI)dh+=Math.PI;
+            if(Math.abs(dh)<0.5) return false;
+            return true;
+        };
+        const pc=chunkOf(x,z);
+        for(let ax=-1;ax<=1;ax++)for(let az=-1;az<=1;az++){
+            const mr=moversByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
+            if(!mr) continue;
+            for(const r of mr){
+                if(r===self) continue;
+                if((r.waitT||0)>3) continue;
+                const _p0=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
+                const _h=Math.atan2(_p0.tx*r.dir,_p0.tz*r.dir);
+                if(consider(r.x,r.z,r.y,Math.sin(_h),Math.cos(_h),true,r.y)) return true;
+            }
+        }
+        for(const car of trafficCars){
+            if(car===self) continue;
+            if((car.userData.stuckT||0)>2) continue;
+            if(consider(car.position.x,car.position.z,car.position.y,Math.sin(car.rotation.y),Math.cos(car.rotation.y),true,car.position.y)) return true;
+        }
+    }catch(e){}
     return false;
 }
-// v53: очередь вместо стакинга — проверка занятости полосы впереди
+// v62: мосты — зона свободного хода: на палубе не ждем, парковок у края палубы нет
+function onBridgeDeck(x,z,y){
+    try{
+        for(const br of BRIDGES){
+            const halfW=Math.max(br.width||6,6)/2;
+            if(distanceToPath(br.path,x,z)<halfW+1.0){
+                if(Math.abs(y-bridgeDeckYAt(br,x,z))<2.0) return true;
+            }
+        }
+    }catch(e){}
+    return false;
+}
+function bridgeDeckNear(x,z,margin){
+    try{
+        for(const br of BRIDGES){
+            const halfW=Math.max(br.width||6,6)/2;
+            if(distanceToPath(br.path,x,z)<halfW+(margin||0)) return true;
+        }
+    }catch(e){}
+    return false;
+}
+function selfYOf(self){
+    try{
+        if(!self) return null;
+        if(self.y!==undefined) return self.y;
+        if(self.position&&self.position.y!==undefined) return self.position.y;
+    }catch(e){}
+    return null;
+}
+// v71: мост как продолжение прошлой дороги: на конце улицы — взять мост
+function adoptBridge(street,s,dir,x,z,heading){
+    try{
+        let best=null, bd=1e9;
+        for(const c of queryStreets(x,z,20)){
+            if(c===street||!c.bridge||!c.path) continue;
+            if(c.cls!=='main'&&c.cls!=='service') continue;
+            if(typeof TRAFFIC_SET!=='undefined'&&!TRAFFIC_SET.has(c)) continue;
+            const cs=closestS(c.path,x,z);
+            const pp=samplePath(c.path,cs,false);
+            const d=Math.hypot(pp.x-x,pp.z-z);
+            if(d>14) continue;
+            const fx=Math.sin(heading), fz=Math.cos(heading);
+            const dot=pp.tx*fx+pp.tz*fz;
+            if(Math.abs(dot)<0.6) continue;
+            const nd=dot>0?1:-1;
+            if(c.oneWay&&nd<0) continue;
+            const score=d+((c.name&&street&&c.name===street.name)?-2:0);
+            if(!best||score<bd){ bd=score; best={st:c,s:cs,dir:nd}; }
+        }
+        return best;
+    }catch(e){ return null; }
+}
+// v63: мост — коммит-зона: подъехал — заезжай и проезжай как по обычной дороге.
+// На палубе и на подъезде к ней очередь/уступка не останавливают (только габариты).
+function bridgeEndNear(x,z,fx,fz){
+    try{
+        for(const st of queryStreets(x,z,18)){
+            if(!st.bridge) continue;
+            if(st.cls!=='main'&&st.cls!=='service') continue;
+            const p=st.path, n=p.segs?p.segs.length:0;
+            const e0=samplePath(p,0,false), e1=samplePath(p,p.total,false);
+            for(const e of [e0,e1]){
+                const dx=e.x-x, dz=e.z-z;
+                if(dx*dx+dz*dz>18*18) continue;
+                return true;
+            }
+        }
+    }catch(e){}
+    return false;
+}
+function bridgeRush(x,z,fx,fz,y,street){
+    try{
+        if(street&&street.bridge) return true;
+        for(const st of queryStreets(x,z,26)){
+            if(!st.bridge) continue;
+            if(st.cls!=='main'&&st.cls!=='service') continue;
+            const bb=st.bbox;
+            for(const d of [8,16,24]){
+                const px=x+fx*d, pz=z+fz*d;
+                if(px<bb.minX||px>bb.maxX||pz<bb.minZ||pz>bb.maxZ) continue;
+                const bw=Math.max(st.width||6,6)/2;
+                if(distanceToPath(st.path,px,pz)<bw+1.5){
+                    const s=closestS(st.path,px,pz);
+                    const pp=samplePath(st.path,s,false);
+                    if(Math.abs(pp.tx*fx+pp.tz*fz)>0.7) return true;
+                }
+            }
+        }
+    }catch(e){}
+    return false;
+}
+function laneBlockedParked(x,z,fx,fz,self){
+    try{
+        const nx=-fz, nz=fx;
+        let sy=null;
+        try{ sy=(self.y!==undefined)?self.y:((self.position&&self.position.y!==undefined)?self.position.y:null); }catch(e){}
+        const pc=chunkOf(x,z);
+        for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+            const arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
+            if(arr) for(const c of arr){
+                if(c===self) continue;
+                const dx=c.x-x, dz=c.z-z;
+                const lon=dx*fx+dz*fz;
+                if(lon<-1||lon>9) continue;
+                if(Math.abs(dx*nx+dz*nz)>2.0) continue;
+                if(sy!==null&&Math.abs((c.y||0)-sy)>2.5) continue;
+                return true;
+            }
+        }
+    }catch(e){}
+    return false;
+}
 function laneBlockedAhead(x,z,fx,fz,self){
     try{
-        for(let d=3.0; d<=8.0; d+=2.5){
-            const px=x+fx*d, pz=z+fz*d;
-            const pc=chunkOf(px,pz);
-            for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
-                const arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
-                if(arr) for(const c of arr){ if(c===self) continue; const dx=c.x-px,dz=c.z-pz; if(dx*dx+dz*dz<12.96) return true; }
+        const _sy0=selfYOf(self);
+        if(_sy0!==null&&onBridgeDeck(x,z,_sy0)) return false;
+        const nx=-fz, nz=fx;
+        const laneHit=(ox,oz,oy,latLim)=>{
+            const dx=ox-x, dz=oz-z;
+            const lon=dx*fx+dz*fz;
+            if(lon<-1||lon>9) return false;
+            const lat=Math.abs(dx*nx+dz*nz);
+            if(lat>latLim) return false;
+            if(oy!==undefined&&typeof self!=='undefined'&&self){
+                const sy=(self.y!==undefined)?self.y:((self.position&&self.position.y!==undefined)?self.position.y:null);
+                if(sy!==null&&Math.abs(sy-oy)>2.5) return false;
             }
-            const mr=moversByChunk.get(chunkKeyOf(pc[0],pc[1]));
-            if(mr) for(const r of mr){ if(r===self) continue; const dx=r.x-px,dz=r.z-pz; if(dx*dx+dz*dz<12.96) return true; }
-            for(const car of trafficCars){ if(car===self) continue; const dx=car.position.x-px,dz=car.position.z-pz; if(dx*dx+dz*dz<12.96) return true; }
-            if(typeof policeCars!=='undefined') for(const pc2 of policeCars){ const c2=pc2.car||pc2; if(c2===self) continue; const dx=c2.position.x-px,dz=c2.position.z-pz; if(dx*dx+dz*dz<12.96) return true; }
-            if(typeof playerCar!=='undefined'&&playerCar&&playerCar!==self){ const dx=playerCar.position.x-px,dz=playerCar.position.z-pz; if(dx*dx+dz*dz<9.0) return true; }
+            return true;
+        };
+        const pc=chunkOf(x,z);
+        for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+            const arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az));
+            if(arr) for(const c of arr){ if(c===self) continue; }
         }
+        const mr=moversByChunk.get(chunkKeyOf(pc[0],pc[1]));
+        if(mr) for(const r of mr){ if(r===self) continue; if(laneHit(r.x,r.z,r.y,2.4)) return true; }
+        for(const car of trafficCars){ if(car===self) continue; if(laneHit(car.position.x,car.position.z,car.position.y,2.4)) return true; }
+        if(typeof policeCars!=='undefined') for(const pc2 of policeCars){ const c2=pc2.car||pc2; if(c2===self) continue; if(laneHit(c2.position.x,c2.position.z,c2.position.y,2.4)) return true; }
+        if(typeof railVehicles!=='undefined') for(const rv of railVehicles){ const _us=rv.units; for(let _ui=0;_ui<_us.length;_ui++){ const u=_us[_ui]; if(laneHit(u.x,u.z,u.y,2.0)) return true; if(_ui+1<_us.length){ const w=_us[_ui+1]; if(laneHit((u.x+w.x)/2,(u.z+w.z)/2,(u.y+w.y)/2,2.6)) return true; } } }
+        if(typeof playerCar!=='undefined'&&playerCar&&playerCar!==self){ if(laneHit(playerCar.position.x,playerCar.position.z,playerCar.position.y,2.4)) return true; }
     }catch(e){}
     return false;
 }
@@ -3297,6 +4115,7 @@ function moverShoulderPark(r,recs,ckey,now){
             for(const _sg of [1,-1]){
                 const _nx=r.x+rx*_dd*_sg, _nz=r.z+rz*_dd*_sg;
                 if(isOnRoad(_nx,_nz)) continue;
+                if(bridgeDeckNear(_nx,_nz,2.5)) continue;
                 if(getTerrainY(_nx,_nz)<WATER_LEVEL+0.2) continue;
                 if(circleHitsBuilding({x:_nx,z:_nz},2.0)) continue;
                 if(signNear(_nx,_nz,1.6)) continue;
@@ -3356,14 +4175,16 @@ function resolveCongestion(now){
         for(const entry of moversByChunk){
             const ckey=entry[0], recs=entry[1];
             if(!recs||recs.length<3) continue;
-            const waiting=recs.filter(r=>(r.waitT||0)>5);
+            const waiting=recs.filter(r=>(r.waitT||0)>5&&!(r.street&&r.street.bridge));
             if(waiting.length<3) continue;
             waiting.sort((a,b)=>(b.waitT||0)-(a.waitT||0));
             const lead=waiting[0];
-            if(moverShoulderPark(lead,recs,ckey,now)){
-                for(let k=1;k<waiting.length;k++){ const o=waiting[k]; o.waitT=0; if(!o.street.oneWay) o.dir=(o.dir||1)>0?-1:1; }
+            if(bridgeDeckNear(lead.x,lead.z,30)){
+                for(const o of waiting){ o.waitT=0; o.dir=(o.dir||1)>0?-1:1; if(o.street.oneWay) o.uturn=1; }
+            }else if(moverShoulderPark(lead,recs,ckey,now)){
+                for(let k=1;k<waiting.length;k++){ const o=waiting[k]; o.waitT=0; if(!o.street.oneWay){ o.dir=(o.dir||1)>0?-1:1; } else { o.uturn=1; o.dir=(o.dir||1)>0?-1:1; } }
             }else{
-                for(const o of waiting){ o.waitT=0; if(!o.street.oneWay) o.dir=(o.dir||1)>0?-1:1; }
+                for(const o of waiting){ o.waitT=0; if(!o.street.oneWay){ o.dir=(o.dir||1)>0?-1:1; } else { o.uturn=1; o.dir=(o.dir||1)>0?-1:1; } }
             }
         }
     }catch(e){}
@@ -3394,10 +4215,20 @@ function updateChunkMovers(dt){
         for(let ri=recs.length-1;ri>=0;ri--){
             const r=recs[ri];
             if(r.street.oneWay&&r.dir<0&&!r.uturn) r.dir=1;
-            { const _pp=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
+            // v84: тяжелые решения — каждый второй кадр (30Гц незаметно), движение — каждый кадр
+            let _slow=r._slow;
+            if(((ri+frameNo)&1)===0||_slow===undefined){
+              const _pp=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
               const _hd=Math.atan2(_pp.tx*r.dir,_pp.tz*r.dir);
-              if(laneBlockedAhead(r.x,r.z,Math.sin(_hd),Math.cos(_hd),r)){ r.s+=r.speed*r.dir*dt*0.12; r.waitT=(r.waitT||0)+dt; }
-              else { r.s+=r.speed*r.dir*dt; r.waitT=Math.max(0,(r.waitT||0)-dt*2); } }
+              const _fx=Math.sin(_hd), _fz=Math.cos(_hd);
+              const _rush=bridgeRush(r.x,r.z,_fx,_fz,r.y,r.street);
+              const _be=bridgeEndNear(r.x,r.z,_fx,_fz);
+              const _bl=laneBlockedAhead(r.x,r.z,_fx,_fz,r), _yd=yieldToRight(r.x,r.z,_fx,_fz,r), _bp=laneBlockedParked(r.x,r.z,_fx,_fz,r);
+              _slow=(!_rush&&!_be&&(_bl||_yd)); r._slow=_slow;
+              if(!_rush&&!_bp) r._noBp=true; else r._noBp=false;
+            }
+            if(_slow){ r.s+=r.speed*r.dir*dt*0.12; r.waitT=(r.waitT||0)+dt; }
+            else { r.s+=r.speed*r.dir*dt; if(r._noBp) r.waitT=Math.max(0,(r.waitT||0)-dt*2); }
             const tot=r.street.path.total;
             if(r.s<0||r.s>tot){
                 const _end=r.s<0?0:1;
@@ -3412,9 +4243,14 @@ function updateChunkMovers(dt){
                 }
                 r.prevStIdx=r.street._idx;
                 if(_li){ r.street=_li.st; r.dir=_li.dir; r.s=_li.s; r.uturn=0; }
-                else if(r.street.oneWay){ if(r.s<0){ r.dir=1; r.s=0; } else { r.dir=-1; r.s=r.street.path.total; } r.uturn=1; r.waitT=0; continue; }
-                else if(r.s<0){r.s=0; r.dir=1;}
-                else{r.s=tot; r.dir=-1;}
+                else{
+                    const _sp=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
+                    const _ad=adoptBridge(r.street,r.s,r.dir,r.x,r.z,Math.atan2(_sp.tx*r.dir,_sp.tz*r.dir));
+                    if(_ad){ r.street=_ad.st; r.dir=_ad.dir; r.s=_ad.s; r.uturn=0; r.waitT=0; }
+                    else if(r.street.oneWay){ if(r.s<0){ r.dir=1; r.s=0; } else { r.dir=-1; r.s=r.street.path.total; } r.uturn=1; r.waitT=0; continue; }
+                    else if(r.s<0){r.s=0; r.dir=1;}
+                    else{r.s=tot; r.dir=-1;}
+                }
             }
             moverPose(r,dt);
             const dx=r.x-ppx, dz=r.z-ppz, rr=3.0, q=dx*dx+dz*dz;
@@ -3446,12 +4282,12 @@ function updateChunkMovers(dt){
                 continue;
             }
             { let _qx=0,_qz=0;
-              const _qs=(ox,oz,rad)=>{ const dx=r.x-ox,dz=r.z-oz; const q=dx*dx+dz*dz; if(q<rad*rad&&q>1e-6){ const d=Math.sqrt(q); _qx+=(dx/d)*(rad-d)*0.5; _qz+=(dz/d)*(rad-d)*0.5; } };
+              const _qs=(ox,oz,cy,rad)=>{ if(Math.abs((r.y||0)-(cy||0))>2.5) return; const dx=r.x-ox,dz=r.z-oz; const q=dx*dx+dz*dz; if(q<rad*rad&&q>1e-6){ const d=Math.sqrt(q); _qx+=(dx/d)*(rad-d)*0.5; _qz+=(dz/d)*(rad-d)*0.5; } };
               const _qc=chunkOf(r.x,r.z);
-              for(let _ax=-1;_ax<=1;_ax++)for(let _az=-1;_az<=1;_az++){ const _pa=parkedByChunk.get(chunkKeyOf(_qc[0]+_ax,_qc[1]+_az)); if(_pa) for(const _cc of _pa){ if(_cc===r) continue; _qs(_cc.x,_cc.z,3.0); } }
-              const _mr0=moversByChunk.get(chunkKeyOf(_qc[0],_qc[1])); if(_mr0) for(const _oo of _mr0){ if(_oo===r) continue; _qs(_oo.x,_oo.z,3.0); }
-              for(const _tc of trafficCars) _qs(_tc.position.x,_tc.position.z,3.0);
-              if(typeof policeCars!=='undefined') for(const _pp of policeCars){ const _cc2=_pp.car||_pp; _qs(_cc2.position.x,_cc2.position.z,3.0); }
+              for(let _ax=-1;_ax<=1;_ax++)for(let _az=-1;_az<=1;_az++){ const _pa=parkedByChunk.get(chunkKeyOf(_qc[0]+_ax,_qc[1]+_az)); if(_pa) for(const _cc of _pa){ if(_cc===r) continue; _qs(_cc.x,_cc.z,_cc.y,2.0); } }
+              const _mr0=moversByChunk.get(chunkKeyOf(_qc[0],_qc[1])); if(_mr0) for(const _oo of _mr0){ if(_oo===r) continue; _qs(_oo.x,_oo.z,_oo.y,3.0); }
+              for(const _tc of trafficCars) _qs(_tc.position.x,_tc.position.z,_tc.position.y,3.0);
+              if(typeof policeCars!=='undefined') for(const _pp of policeCars){ const _cc2=_pp.car||_pp; _qs(_cc2.position.x,_cc2.position.z,_cc2.position.y,3.0); }
               if(_qx||_qz){ r.ox=Math.max(-8,Math.min(8,(r.ox||0)+_qx)); r.oz=Math.max(-8,Math.min(8,(r.oz||0)+_qz)); moverPose(r,0); }
             }
             r.bodyIM.setMatrixAt(r.iid,_pkM);
@@ -3524,6 +4360,9 @@ function loadChunkParked(cx,cz,chunkKey){
                 if(roadClearance(px+_fx*2.3,pz+_fz*2.3)<0.3||roadClearance(px-_fx*2.3,pz-_fz*2.3)<0.3) continue; }
             if(Math.hypot(px-playerCar.position.x,pz-playerCar.position.z)<4) continue;
             if(bridgeHeadroom(px,pz)<2.6) continue;
+            if(bridgeDeckNear(px,pz,2.5)) continue;
+            if(stairBlockAt(px,pz)) continue;
+            if(onRails(px,pz,1.0)) continue;
             let bad=false;
             if(!onRoadCand){
             for(const it of INTERSECTIONS){
@@ -3870,6 +4709,7 @@ const roadSignsByChunk=new Map();
 (function(){
     const put=(x,z,rot,type)=>{
         if(circleHitsBuilding({x,z},0.7)) return;
+        if(onRails(x,z,1.5)) return;
         if(archFloorAt(x,z)!==null) return;
         for(const st of queryStreets(x,z,14)){
             if(st.cls!=='main'&&st.cls!=='service') continue;
@@ -4139,6 +4979,9 @@ function unloadChunk(cx,cz){
 }
 
 let chunkUpdateTimer = 0;
+const _camUp=new THREE.Vector3(0,1,0), _camOff=new THREE.Vector3(), _camTgt=new THREE.Vector3(), _camLook=new THREE.Vector3();
+let mmFrame=0;
+let frameNo=0; // v84: для распределения решений по кадрам
 let perfT = 0;
 function updateChunkStreaming(dt, force){
     chunkUpdateTimer -= dt;
@@ -4298,6 +5141,7 @@ function findClearSpawn(streetList, radius, maxTries, boundsMargin){
         const p = samplePath(street.path, s, false);
         if(boundsMargin && !withinDistrict(p.x,p.z,boundsMargin)) continue;
         if(circleHitsBuilding({x:p.x,z:p.z}, radius+0.6)) continue;
+        if(onRails(p.x,p.z,2.5)) continue;
         return { street, s, p };
     }
     return null;
@@ -4329,6 +5173,7 @@ function applyDistrictSpawn(){
             for(const ring of dd.p){ if(inFlatPoly(p.x,p.z,ring)){ inside=true; break; } }
             if(!inside) continue;
             if(circleHitsBuilding({x:p.x,z:p.z},PLAYER_RADIUS+0.6)) continue;
+            if(onRails(p.x,p.z,2.5)) continue;
             playerCar.position.set(p.x,getRoadY(p.x,p.z),p.z);
             playerCar.rotation.y=Math.atan2(p.tx,p.tz);
             break;
@@ -4355,7 +5200,7 @@ function laneOffsetMagnitude(street){ const w=Math.max(street.width, street.cls=
 function placeTrafficCarOnStreet(car, street, s, direction){
     car.userData.street=street; car.userData.direction=direction; car.userData.s=s;
     if(!car.userData.speed) car.userData.speed = 6+Math.random()*7;
-    for(let _ht=0;_ht<6;_ht++){ try{ const _hp=samplePath(street.path,car.userData.s,false); if(bridgeHeadroom(_hp.x,_hp.z)>2.6) break; }catch(e){ break; } car.userData.s+=8*direction; if(car.userData.s<0||car.userData.s>street.path.total){ car.userData.s=s; break; } }
+    for(let _ht=0;_ht<6;_ht++){ try{ const _hp=samplePath(street.path,car.userData.s,false); if(bridgeHeadroom(_hp.x,_hp.z)>2.6&&!onRails(_hp.x,_hp.z,2.0)) break; }catch(e){ break; } car.userData.s+=8*direction; if(car.userData.s<0||car.userData.s>street.path.total){ car.userData.s=s; break; } }
     const p = samplePath(street.path, car.userData.s, false);
     const rx=-p.tz, rz=p.tx;
     const mag = laneOffsetMagnitude(street)*direction;
@@ -4363,6 +5208,16 @@ function placeTrafficCarOnStreet(car, street, s, direction){
     const heading = Math.atan2(p.tx*direction, p.tz*direction);
     car.position.set(x, computeDrivingY(x,z,heading), z);
     car.rotation.y = heading;
+    for(let _st=0;_st<5;_st++){
+        let _ok=true;
+        for(const _oc of trafficCars){ if(_oc===car) continue; const dx=_oc.position.x-car.position.x, dz=_oc.position.z-car.position.z; if(dx*dx+dz*dz<16&&Math.abs(_oc.position.y-car.position.y)<2.5){ _ok=false; break; } }
+        if(_ok) break;
+        car.userData.s+=12; if(car.userData.s>street.path.total) car.userData.s-=street.path.total;
+        const _pp=samplePath(street.path,car.userData.s,false);
+        const _rx=-_pp.tz, _rz=_pp.tx, _mag=laneOffsetMagnitude(street)*car.userData.direction;
+        const _nx=_pp.x+_rx*_mag, _nz=_pp.z+_rz*_mag;
+        car.position.set(_nx,computeDrivingY(_nx,_nz,car.rotation.y),_nz);
+    }
 }
 
 function createTraffic(){
@@ -4385,6 +5240,8 @@ function updateTrafficTerrain(car,dt){
     const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
     const slope=Math.atan2(frontY-backY, sd*2);
     car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, slope, Math.min(1,8*dt));
+    car.rotation.x = Math.max(-0.4,Math.min(0.4,car.rotation.x));
+    car.rotation.z = Math.max(-0.4,Math.min(0.4,car.rotation.z));
     const targetY = computeDrivingY(car.position.x, car.position.z, angle, car.position.y);
     car.position.y = THREE.MathUtils.lerp(car.position.y, targetY, Math.min(1,12*dt));
 }
@@ -4430,8 +5287,7 @@ function trafficNudgeFree(car,rmax){
 function updateTrafficCar(car,dt){
     let street = car.userData.street, path=street.path;
     let dir = car.userData.direction;
-    const idleHold=Math.abs(playerSpeed)<0.5&&carDistanceTo(playerCar.position.x,playerCar.position.z,car.position.x,car.position.z)<9;
-    const snap={st:street,s:car.userData.s,dir:dir};
+        const snap={st:street,s:car.userData.s,dir:dir};
     car.userData.s += car.userData.speed*dir*dt;
     // v30b: стена впереди по полосе — считаем концом улицы
     if(car.userData.s<0 || car.userData.s>path.total){
@@ -4454,7 +5310,10 @@ function updateTrafficCar(car,dt){
                 car.userData.s=li.s;
                 street=car.userData.street; path=street.path; dir=li.dir;
             }else{
-                if(car.userData.s<0){ car.userData.s=0; dir=car.userData.direction=1; }
+                const _sp2=samplePath(path,Math.max(0,Math.min(path.total,car.userData.s)),false);
+                const _ad2=adoptBridge(street,car.userData.s,dir,car.position.x,car.position.z,Math.atan2(_sp2.tx*dir,_sp2.tz*dir));
+                if(_ad2){ car.userData.street=_ad2.st; car.userData.direction=_ad2.dir; car.userData.s=_ad2.s; street=_ad2.st; path=street.path; dir=_ad2.dir; }
+                else if(car.userData.s<0){ car.userData.s=0; dir=car.userData.direction=1; }
                 else{ car.userData.s=path.total; dir=car.userData.direction=-1; }
             }
         }else{
@@ -4472,7 +5331,10 @@ function updateTrafficCar(car,dt){
     // v30: s не убегает от позиции — иначе телепорты/невидимки на стыках
     const tdx=targetX-car.position.x, tdz=targetZ-car.position.z;
     const _hd2=Math.atan2(p.tx*dir,p.tz*dir);
-    if(laneBlockedAhead(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car)){ car.userData.s=snap.s; }
+    const _rush2=bridgeRush(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car.position.y,car.userData.street);
+    const _be2=bridgeEndNear(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2));
+    const _bl2=laneBlockedAhead(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car), _yd2=yieldToRight(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car);
+    if(!_rush2&&!_be2&&(_bl2||_yd2)){ car.userData.s=snap.s; }
     else if(Math.hypot(tdx,tdz)>25){ car.userData.street=snap.st; car.userData.direction=snap.dir; car.userData.s=snap.s; }
     else{
     let tdx2=tdx, tdz2=tdz;
@@ -4487,12 +5349,12 @@ function updateTrafficCar(car,dt){
     if(!tok){ car.userData.street=snap.st; car.userData.direction=snap.dir; car.userData.s=snap.s; }
     }
     { let _ox=0,_oz=0;
-      const _sr=(ox,oz,rad)=>{ const dx=car.position.x-ox,dz=car.position.z-oz; const q=dx*dx+dz*dz; if(q<rad*rad&&q>1e-6){ const d=Math.sqrt(q); _ox+=(dx/d)*(rad-d)*0.5; _oz+=(dz/d)*(rad-d)*0.5; } };
+      const _sr=(ox,oz,cy,rad)=>{ if(Math.abs((car.position.y||0)-(cy||0))>2.5) return; const dx=car.position.x-ox,dz=car.position.z-oz; const q=dx*dx+dz*dz; if(q<rad*rad&&q>1e-6){ const d=Math.sqrt(q); _ox+=(dx/d)*(rad-d)*0.5; _oz+=(dz/d)*(rad-d)*0.5; } };
       const _pc2=chunkOf(car.position.x,car.position.z);
-      for(let _ax=-1;_ax<=1;_ax++)for(let _az=-1;_az<=1;_az++){ const _pa=parkedByChunk.get(chunkKeyOf(_pc2[0]+_ax,_pc2[1]+_az)); if(_pa) for(const _cc of _pa) _sr(_cc.x,_cc.z,3.0); }
-      const _mr2=moversByChunk.get(chunkKeyOf(_pc2[0],_pc2[1])); if(_mr2) for(const _oo of _mr2) _sr(_oo.x,_oo.z,3.0);
-      for(const _tc of trafficCars){ if(_tc===car) continue; _sr(_tc.position.x,_tc.position.z,3.0); }
-      if(typeof policeCars!=='undefined') for(const _pp of policeCars){ const _cc2=_pp.car||_pp; if(_cc2===car) continue; _sr(_cc2.position.x,_cc2.position.z,3.0); }
+      for(let _ax=-1;_ax<=1;_ax++)for(let _az=-1;_az<=1;_az++){ const _pa=parkedByChunk.get(chunkKeyOf(_pc2[0]+_ax,_pc2[1]+_az)); if(_pa) for(const _cc of _pa) _sr(_cc.x,_cc.z,_cc.y,2.0); }
+      const _mr2=moversByChunk.get(chunkKeyOf(_pc2[0],_pc2[1])); if(_mr2) for(const _oo of _mr2) _sr(_oo.x,_oo.z,_oo.y,3.0);
+      for(const _tc of trafficCars){ if(_tc===car) continue; _sr(_tc.position.x,_tc.position.z,_tc.position.y,3.0); }
+      if(typeof policeCars!=='undefined') for(const _pp of policeCars){ const _cc2=_pp.car||_pp; if(_cc2===car) continue; _sr(_cc2.position.x,_cc2.position.z,_cc2.position.y,3.0); }
       if(_ox||_oz){ car.position.x+=_ox; car.position.z+=_oz; }
     }
     car.rotation.y = Math.atan2(p.tx*dir, p.tz*dir);
@@ -4616,7 +5478,7 @@ function updatePoliceTerrain(p, dt){
     const leftX=car.position.x+Math.cos(angle)*sideD, leftZ=car.position.z-Math.sin(angle)*sideD;
     const rightX=car.position.x-Math.cos(angle)*sideD, rightZ=car.position.z+Math.sin(angle)*sideD;
     const leftY=computeDrivingY(leftX,leftZ,angle), rightY=computeDrivingY(rightX,rightZ,angle);
-    const sideSlope=Math.atan2(rightY-leftY, sideD*2);
+    const sideSlope=onBridgeDeck(car.position.x,car.position.z,car.position.y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(leftY-rightY, sideD*2)));
     car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, sideSlope, Math.min(1,8*dt));
     const targetY = computeDrivingY(car.position.x, car.position.z, angle, car.position.y);
     car.position.y = THREE.MathUtils.lerp(car.position.y, targetY, Math.min(1,12*dt));
@@ -5022,11 +5884,25 @@ function updateOnePolice(p, dt){
     return distance;
 }
 
+let __litPolice=-1, __litT=0;
 function updatePolice(dt){
-    let minDist = Infinity;
-    for(const p of policeCars){
+    let minDist = Infinity, _ni=0;
+    for(let _pi=0;_pi<policeCars.length;_pi++){
+        const p=policeCars[_pi];
         const d = updateOnePolice(p, dt);
-        if(d<minDist) minDist=d;
+        if(d<minDist){ minDist=d; _ni=_pi; }
+    }
+    // v84: реальные PointLight только у ближайшей машины (шейдер в разы дешевле);
+    // смена не чаще раза в 2с чтобы не перекомпилировать шейдер
+    __litT-=dt;
+    if(_ni!==__litPolice&&__litT<=0){
+        __litPolice=_ni; __litT=2;
+        for(let _pi=0;_pi<policeCars.length;_pi++){
+            try{
+                const _on=(_pi===_ni);
+                if(policeCars[_pi].redPoint){ policeCars[_pi].redPoint.visible=_on; policeCars[_pi].bluePoint.visible=_on; }
+            }catch(e){}
+        }
     }
     return minDist;
 }
@@ -5062,7 +5938,8 @@ function getCheckpointPosition(index){ return CHECKPOINT_ROUTE[index % CHECKPOIN
 
 function nearestStreetName(x,z){
     let best=null, bd=Infinity;
-    for(const st of STREETS){
+    // v84: только соседи по сетке вместо всех улиц (тот же результат в радиусе 120м)
+    for(const st of queryStreets(x,z,120)){
         if(!st.name) continue;
         const bb=st.bbox;
         if(x<bb.minX-40||x>bb.maxX+40||z<bb.minZ-40||z>bb.maxZ+40) continue;
@@ -5117,6 +5994,8 @@ function spawnPoliceNear(x, z){
         if(!withinDistrict(tx,tz,10)) continue;
         if(circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)) continue;
         if(bridgeHeadroom(tx,tz)<2.6) continue;
+                if(stairBlockAt(tx,tz)) continue;
+                if(onRails(tx,tz,1.5)) continue;
                 if(signNear(tx,tz,2.0)) continue;
         if(cp && Math.hypot(tx-cp.position.x,tz-cp.position.z)<70) continue;
         px=tx; pz=tz; ok=true; break;
@@ -5186,8 +6065,25 @@ function orientedHit(px,pz,fx,fz,ox,oz,ofx,ofz,hl1,hw1,hl2,hw2,m){
 }
 // v58: тихий ход <30 км/ч — контакты мягкие: без аварий, звезд, падений
 function lowSpeed(){ try{ return Math.abs(typeof playerSpeed!=='undefined'?playerSpeed:0)*3.6<30; }catch(e){ return false; } }
+function __railBlock(){ // v26: боты объезжают стоячего
+    if(typeof railVehicles!=='undefined') for(const rv of railVehicles){
+        const _us2=rv.units;
+        for(let _ui2=0;_ui2<_us2.length;_ui2++){
+            const u=_us2[_ui2];
+            const _uy=Math.sin(u.yaw||0), _uz=Math.cos(u.yaw||0);
+            if(!orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),u.x,u.z,_uy,_uz,1.48,0.84,u.hl||4.0,u.hw||1.2,0.3)) continue;
+            if(lowSpeed()){ playerSpeed*=0.6; }
+            else { if((window.__railCD||0)<=0){ collisionCooldown=1.0; score=Math.max(0,score-200); addWanted(1); window.__railCD=1.0; } playerSpeed*=0.35; audioCrash('car'); }
+            const ddx=playerCar.position.x-u.x, ddz=playerCar.position.z-u.z;
+            const _l=Math.hypot(ddx,ddz)||1;
+            shovePlayer(playerCar.position.x+ddx/_l*1.3,playerCar.position.z+ddz/_l*1.3);
+            break;
+        }
+    }
+}
 function updateTrafficCollisions(){
-    if(collisionCooldown>0) return; // v26: боты объезжают стоячего
+    try{ __railBlock(); }catch(e){}
+    if(collisionCooldown>0) return;
     const pfx=Math.sin(playerCar.rotation.y), pfz=Math.cos(playerCar.rotation.y);
     const pspm=0.12;
     for(const car of trafficCars){
@@ -5305,6 +6201,8 @@ function bridgeHeadroom(x,z){
     let m=Infinity;
     try{
         for(const br of BRIDGES){
+            const _bb3=brBbox(br);
+            if(x<_bb3.minX-10||x>_bb3.maxX+10||z<_bb3.minZ-10||z>_bb3.maxZ+10) continue;
             const halfW=Math.max(br.width||6,6)/2;
             if(distanceToPath(br.path,x,z)<halfW+1.5){
                 const dy=bridgeDeckYAt(br,x,z)-getRoadY(x,z);
@@ -5328,8 +6226,84 @@ function pedCoveredByBridge(x,z,selfPath){
     }catch(e){}
     return false;
 }
+// v72: хвост дороги под низким пролетом рисуется на высоте палубы (шов невидим, путь целый)
+function deckSnapY(x,z,tx,tz){
+    try{
+        const gy=getRoadY(x,z);
+        let best=null, bd=1e9;
+        for(const br of BRIDGES){
+            const halfW=Math.max(br.width||6,6)/2;
+            if(distanceToPath(br.path,x,z)>halfW+1.0) continue;
+            if(tx!==undefined){
+                const _bb4=brBbox(br);
+                if(x<_bb4.minX-10||x>_bb4.maxX+10||z<_bb4.minZ-10||z>_bb4.maxZ+10) continue;
+                const s=closestS(br.path,x,z);
+                const pp=samplePath(br.path,s,false);
+                if(Math.abs(pp.tx*tx+pp.tz*tz)<0.7) continue;
+            }
+            const dy=bridgeDeckYAt(br,x,z)-gy;
+            if(dy>=0&&dy<2.5&&dy<bd){ bd=dy; best=bridgeDeckYAt(br,x,z); }
+        }
+        return best;
+    }catch(e){ return null; }
+}
+let bridgeEnds=null;
+function bridgeEndsList(){
+    if(bridgeEnds) return bridgeEnds;
+    bridgeEnds=[];
+    try{
+        for(const br of BRIDGES){
+            const tot=br.path.total;
+            if(!(tot>1)) continue;
+            const p0=samplePath(br.path,0,false), p1=samplePath(br.path,tot,false);
+            const hw=Math.max(br.width||6,6)/2;
+            bridgeEnds.push({x:p0.x,z:p0.z,tx:-p0.tx,tz:-p0.tz,y:bridgeDeckYAt(br,p0.x,p0.z),hw});
+            bridgeEnds.push({x:p1.x,z:p1.z,tx:p1.tx,tz:p1.tz,y:bridgeDeckYAt(br,p1.x,p1.z),hw});
+        }
+    }catch(e){}
+    return bridgeEnds;
+}
+function deckApproachY(x,z,fx,fz){
+    try{
+        const gy=getRoadY(x,z);
+        let bestY=null, bestW=0;
+        for(const e of bridgeEndsList()){
+            const rx=x-e.x, rz=z-e.z;
+            const q2=rx*rx+rz*rz;
+            if(q2>625) continue;
+            const along=rx*e.tx+rz*e.tz;
+            if(along<0||along>25) continue;
+            const lat=Math.abs(rx*(-e.tz)+rz*e.tx);
+            if(lat>e.hw+2.5) continue;
+            if(fx!==undefined&&(e.tx*fx+e.tz*fz)<0.7) continue;
+            if(fx!==undefined&&(e.tx*fx+e.tz*fz)<0.7) continue;
+            const w=1-along/25;
+            if(w>bestW){ bestW=w; bestY=e.y; }
+        }
+        if(bestY===null) return null;
+        return gy+(bestY-gy)*bestW;
+    }catch(e){ return null; }
+}
+function brBbox(br){
+    if(!br._bb){
+        let a=1e9,b=-1e9,c=1e9,d=-1e9;
+        try{
+            const segs=(br.path&&br.path.segs)||[];
+            for(const sg of segs){
+                if(sg.x1<a)a=sg.x1; if(sg.x2<a)a=sg.x2;
+                if(sg.x1>b)b=sg.x1; if(sg.x2>b)b=sg.x2;
+                if(sg.z1<c)c=sg.z1; if(sg.z2<c)c=sg.z2;
+                if(sg.z1>d)d=sg.z1; if(sg.z2>d)d=sg.z2;
+            }
+        }catch(e){}
+        br._bb={minX:a,maxX:b,minZ:c,maxZ:d};
+    }
+    return br._bb;
+}
 function bridgeRailClamp(obj, radius){
     for(const br of BRIDGES){
+        const _bb2=brBbox(br);
+        if(obj.position.x<_bb2.minX-10||obj.position.x>_bb2.maxX+10||obj.position.z<_bb2.minZ-10||obj.position.z>_bb2.maxZ+10) continue;
         const halfW=br.width/2;
         const dx=obj.position.x, dz=obj.position.z;
         if(distanceToPath(br.path, dx, dz) > halfW+radius) continue;
@@ -5421,18 +6395,21 @@ function updatePlayer(dt){
     const frontY=computeDrivingY(frontX,frontZ,playerCar.rotation.y), backY=computeDrivingY(backX,backZ,playerCar.rotation.y);
     const slope=Math.atan2(frontY-backY, sd*2);
     playerCar.rotation.x = THREE.MathUtils.lerp(playerCar.rotation.x, slope, Math.min(1,8*dt));
+    playerCar.rotation.x = Math.max(-0.4,Math.min(0.4,playerCar.rotation.x));
+    playerCar.rotation.z = Math.max(-0.4,Math.min(0.4,playerCar.rotation.z));
 
     const sideD=2.2;
     const leftX=playerCar.position.x+Math.cos(playerCar.rotation.y)*sideD, leftZ=playerCar.position.z-Math.sin(playerCar.rotation.y)*sideD;
     const rightX=playerCar.position.x-Math.cos(playerCar.rotation.y)*sideD, rightZ=playerCar.position.z+Math.sin(playerCar.rotation.y)*sideD;
     const leftY=computeDrivingY(leftX,leftZ,playerCar.rotation.y), rightY=computeDrivingY(rightX,rightZ,playerCar.rotation.y);
-    const sideSlope=Math.atan2(leftY-rightY, sideD*2);
+    const sideSlope=onBridgeDeck(playerCar.position.x,playerCar.position.z,playerCar.position.y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(leftY-rightY, sideD*2)));
     playerCar.rotation.z = THREE.MathUtils.lerp(playerCar.rotation.z, sideSlope, Math.min(1,8*dt));
 
     clampAboveTerrain(playerCar, PLAYER_RADIUS, 0.05);
     bridgeRailClamp(playerCar, PLAYER_RADIUS);
 
     if(collisionCooldown>0){ collisionCooldown-=dt; if(collisionCooldown<0) collisionCooldown=0; }
+    if(window.__railCD>0){ window.__railCD-=dt; if(window.__railCD<0) window.__railCD=0; }
     if(buildingCollisionCooldown>0){ buildingCollisionCooldown-=dt; if(buildingCollisionCooldown<0) buildingCollisionCooldown=0; }
     if(!updatePlayer._st) updatePlayer._st={x:playerCar.position.x,z:playerCar.position.z,t:0};
     const _pst=updatePlayer._st;
@@ -5521,11 +6498,11 @@ function updateCamera(dt){
         if(ok){ k=tt; break; }
     }
     k=Math.max(k,0.15);
-    const offset = new THREE.Vector3(0,8*k,-15*k);
-    offset.applyAxisAngle(new THREE.Vector3(0,1,0), camYaw);
-    const target = playerCar.position.clone().add(offset);
+    _camOff.set(0,8*k,-15*k);
+    _camOff.applyAxisAngle(_camUp, camYaw);
+    const target = _camTgt.copy(playerCar.position).add(_camOff);
     camera.position.lerp(target, 1-Math.pow(0.001,dt));
-    const lookAt = playerCar.position.clone(); lookAt.y+=1;
+    const lookAt = _camLook.copy(playerCar.position); lookAt.y+=1;
     lookAt.x+=Math.sin(playerCar.rotation.y)*4; lookAt.z+=Math.cos(playerCar.rotation.y)*4;
     camera.lookAt(lookAt);
 }
@@ -5759,6 +6736,8 @@ function restartGame(){
             if(!withinDistrict(tx,tz,10)) continue;
             if(circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)) continue;
             if(bridgeHeadroom(tx,tz)<2.6) continue;
+                if(stairBlockAt(tx,tz)) continue;
+                if(onRails(tx,tz,1.5)) continue;
                 if(signNear(tx,tz,2.0)) continue;
             p0.car.position.set(tx, getRoadY(tx,tz), tz);
             const pr=policeProjectToRoad(tx,tz); if(pr){ p0.street=pr.street; p0.s=pr.s; }
@@ -5804,6 +6783,7 @@ window.addEventListener('resize',()=>{
 await __tick(88,'Квартали');
 applyDistrictSpawn();
 updateChunkStreaming(0, true); // прогружаем чанки вокруг стартовой точки СРАЗУ, до первого кадра
+try{ createRailVehicles(); }catch(e){}
 createTraffic();
 createCheckpoints();
 buildMinimapStatic();
@@ -5852,10 +6832,15 @@ function updateDebugPanel(dt){
                 `${b.h}м / ${b.lvl||'?'} пов.  тип:${b.kind||'-'}  conf:${b.conf!==undefined?b.conf:'-'}`;
     }
 
+    let _stN=0, _stX=0, _stZ=0, _stD=1e9;
+    try{
+        for(const _e of moversByChunk){ for(const _r of _e[1]){ if((_r.waitT||0)>4){ _stN++; const _dd=Math.hypot(_r.x-playerCar.position.x,_r.z-playerCar.position.z); if(_dd<_stD){ _stD=_dd; _stX=Math.round(_r.x); _stZ=Math.round(_r.z); } } } }
+        for(const _c of trafficCars){ if((_c.userData.stuckT||0)>2){ _stN++; const _dd=Math.hypot(_c.position.x-playerCar.position.x,_c.position.z-playerCar.position.z); if(_dd<_stD){ _stD=_dd; _stX=Math.round(_c.position.x); _stZ=Math.round(_c.position.z); } } }
+    }catch(e){}
     debugPanel.textContent =
         `chunk ${pcx}:${pcz}   завантажено чанків: ${loadedChunks.size}\n` +
         line2 + '\n' +
-        `трафік: ${trafficCars.length}   FPS: ${Math.round(fpsSmoothed)}`;
+        `трафік: ${trafficCars.length}   рейки: ${((typeof railVehicles!=='undefined')?railVehicles.length:0)}   FPS: ${Math.round(fpsSmoothed)}`+'\nзатор: '+_stN+(_stN?' '+_stX+','+_stZ:'');
 }
 
 function animate(now){
@@ -5872,6 +6857,7 @@ function animate(now){
         updateCheckpoint();
         updateTrafficCollisions();
         updateChunkMovers(dt);
+        try{ updateRailVehicles(dt); }catch(e){}
         updateDestructibles(dt);
         try{ updateSignHits(dt); updateStreetSignHits(dt); }catch(e){}
         if(Math.abs(playerSpeed)>10){ score+=Math.floor(Math.abs(playerSpeed)*dt); const _ms=Math.floor(score/1000); if(_ms>wantedMilestone){ wantedMilestone=_ms; if(wanted>0){ {wanted--; updateStarsUI();
@@ -5880,12 +6866,12 @@ function animate(now){
 
     updateCamera(dt);
     try{audioEngine();audioSiren();}catch(e){}
-    try{audioEngine();audioSiren();}catch(e){}
     if(skyDome){ skyDome.position.set(camera.position.x,0,camera.position.z); if(skyDome.material.map) skyDome.material.map.offset.x+=dt*0.0006; }
     updateHUD();
     if(cpBeam.visible){ cpBeam.material.opacity=0.26+0.12*Math.sin(now*0.004); cpBeam.rotation.y+=dt*0.4; }
     updateDebugPanel(dt);
-    drawMinimap();
+    frameNo++; // v84
+    if((mmFrame=(mmFrame+1)%3)===0) drawMinimap();
     perfT+=dt;
     if(perfT>1){
         perfT=0;
@@ -5913,6 +6899,8 @@ window.__startGame=function(){
                     if(!withinDistrict(tx,tz,10)) continue;
                     if(circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)) continue;
                     if(bridgeHeadroom(tx,tz)<2.6) continue;
+                if(stairBlockAt(tx,tz)) continue;
+                if(onRails(tx,tz,1.5)) continue;
                 if(signNear(tx,tz,2.0)) continue;
                     p.car.position.set(tx, getRoadY(tx,tz), tz);
                     const pr=policeProjectToRoad(tx,tz); if(pr){ p.street=pr.street; p.s=pr.s; }
@@ -5979,141 +6967,7 @@ function trName(s){
         return m.charAt(0).toUpperCase()+m.slice(1);
     }).join('');
 }
-function drawCarThumb(cv,mn){
-    try{
-        const c=cv.getContext('2d');
-        c.clearRect(0,0,64,44);
-        let L=4.4, W=1.9;
-        try{
-            if(mn!=='old'&&MODELS.cars[mn]){ const g=carGeos(mn); g.paint.computeBoundingBox(); const bb=g.paint.boundingBox; L=Math.max(1,bb.max.z-bb.min.z); W=Math.max(0.8,bb.max.x-bb.min.x); }
-        }catch(e){}
-        const k=52/Math.max(L,0.1);
-        const w=Math.max(8,W*k), l=Math.min(40,L*k);
-        const x0=32-w/2, y0=22-l/2;
-        c.fillStyle='#23262b';
-        c.fillRect(x0,y0,w,l);
-        c.fillStyle='#3a4048';
-        c.fillRect(x0+2,y0+l*0.32,w-4,l*0.36);
-        c.fillStyle='#101216';
-        const ww=5, hh=8;
-        c.fillRect(x0-2,y0+3,ww,hh); c.fillRect(x0+w-3,y0+3,ww,hh);
-        c.fillRect(x0-2,y0+l-11,ww,hh); c.fillRect(x0+w-3,y0+l-11,ww,hh);
-        c.fillStyle='rgba(159,208,255,0.5)';
-        c.fillRect(x0+3,y0+4,w-6,3);
-    }catch(e){}
-}
-function carSilhouette(mn){
-    try{
-        if(mn==='old') return {hull:[[-0.9,-2.2],[0.9,-2.2],[0.9,2.2],[-0.9,2.2]],cab:[-0.7,-0.6,0.7,1.4]};
-        const g=carGeos(mn);
-        if(!g.sil){
-            const p=g.paint.attributes.position.array;
-            const pts=[];
-            for(let i=0;i<p.length;i+=3) pts.push([p[i],p[i+2]]);
-            pts.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
-            const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
-            const lo=[],hi=[];
-            for(const pt of pts){
-                while(lo.length>=2&&cross(lo[lo.length-2],lo[lo.length-1],pt)<=0) lo.pop();
-                lo.push(pt);
-            }
-            for(let i=pts.length-1;i>=0;i--){
-                const pt=pts[i];
-                while(hi.length>=2&&cross(hi[hi.length-2],hi[hi.length-1],pt)<=0) hi.pop();
-                hi.push(pt);
-            }
-            lo.pop(); hi.pop();
-            g.sil=lo.concat(hi);
-        }
-        let mnx=1e9,mxx=-1e9,mnz=1e9,mxz=-1e9;
-        for(const q of g.sil){ if(q[0]<mnx)mnx=q[0]; if(q[0]>mxx)mxx=q[0]; if(q[1]<mnz)mnz=q[1]; if(q[1]>mxz)mxz=q[1]; }
-        return {hull:g.sil,cab:[mnx+(mxx-mnx)*0.15,mnz+(mxz-mnz)*0.35,mnx+(mxx-mnx)*0.85,mnz+(mxz-mnz)*0.75]};
-    }catch(e){ return {hull:[[-0.9,-2.2],[0.9,-2.2],[0.9,2.2],[-0.9,2.2]],cab:[-0.7,-0.6,0.7,1.4]}; }
-}
-function drawCarThumb(cv,mn){
-    try{
-        const c=cv.getContext('2d');
-        c.clearRect(0,0,64,44);
-        c.fillStyle='#23262b'; c.fillRect(0,0,64,44);
-        const wheels=(x0,yB,w)=>{
-            c.fillStyle='#101216';
-            c.beginPath(); c.arc(x0+w*0.22,yB,w*0.10,0,Math.PI*2); c.fill();
-            c.beginPath(); c.arc(x0+w*0.78,yB,w*0.10,0,Math.PI*2); c.fill();
-            c.fillStyle='#3a4048';
-            c.beginPath(); c.arc(x0+w*0.22,yB,w*0.045,0,Math.PI*2); c.fill();
-            c.beginPath(); c.arc(x0+w*0.78,yB,w*0.045,0,Math.PI*2); c.fill();
-        };
-        let pts=null;
-        try{
-            if(mn&&mn!=='old'&&typeof MODELS!=='undefined'&&MODELS.cars[mn]){
-                const g=carGeos(mn);
-                const p=g.paint.attributes.position.array;
-                pts=[];
-                for(let i=0;i<p.length;i+=9) pts.push([p[i+2],p[i+1]]);
-            }
-        }catch(e){ pts=null; }
-        if(!pts||pts.length<3){
-            c.fillStyle='#8fa3bf';
-            c.beginPath();
-            c.moveTo(8,30); c.lineTo(10,22); c.lineTo(20,20); c.lineTo(26,13);
-            c.lineTo(40,13); c.lineTo(46,20); c.lineTo(56,22); c.lineTo(56,30);
-            c.closePath(); c.fill();
-            c.fillStyle='rgba(159,208,255,0.55)';
-            c.fillRect(27,15,12,4);
-            wheels(8,30,48);
-            return;
-        }
-        pts.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
-        const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
-        const lo=[],hi=[];
-        for(const pt of pts){ while(lo.length>=2&&cross(lo[lo.length-2],lo[lo.length-1],pt)<=0) lo.pop(); lo.push(pt); }
-        for(let i=pts.length-1;i>=0;i--){ const pt=pts[i]; while(hi.length>=2&&cross(hi[hi.length-2],hi[hi.length-1],pt)<=0) hi.pop(); hi.push(pt); }
-        lo.pop(); hi.pop();
-        const hull=lo.concat(hi);
-        let mnx=1e9,mxx=-1e9,mny=1e9,mxy=-1e9;
-        for(const q of hull){ if(q[0]<mnx)mnx=q[0]; if(q[0]>mxx)mxx=q[0]; if(q[1]<mny)mny=q[1]; if(q[1]>mxy)mxy=q[1]; }
-        const W=Math.max(0.1,mxx-mnx), H=Math.max(0.1,mxy-mny);
-        const k=Math.min(54/W,20/H);
-        const ox=32-(mnx+mxx)/2*k, oy=20+(mny+mxy)/2*k;
-        c.fillStyle='#8fa3bf';
-        c.beginPath();
-        hull.forEach((p,i)=>{ const X=ox+p[0]*k, Y=oy-p[1]*k; if(i)c.lineTo(X,Y); else c.moveTo(X,Y); });
-        c.closePath(); c.fill();
-        c.strokeStyle='rgba(0,0,0,0.55)'; c.lineWidth=1; c.stroke();
-        c.fillStyle='rgba(159,208,255,0.55)';
-        c.fillRect(32-W*k*0.27, oy-mxy*k+H*k*0.12, W*k*0.54, Math.max(1.5,H*k*0.16));
-        wheels(32-W*k/2, oy-mny*k-1, W*k);
-    }catch(e){}
-}
 
-function carSilhouette(mn){
-    try{
-        if(mn==='old') return {hull:[[-0.9,-2.2],[0.9,-2.2],[0.9,2.2],[-0.9,2.2]],cab:[-0.7,-0.6,0.7,1.4]};
-        const g=carGeos(mn);
-        if(!g.sil){
-            const p=g.paint.attributes.position.array;
-            const pts=[];
-            for(let i=0;i<p.length;i+=3) pts.push([p[i],p[i+2]]);
-            pts.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
-            const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
-            const lo=[],hi=[];
-            for(const pt of pts){
-                while(lo.length>=2&&cross(lo[lo.length-2],lo[lo.length-1],pt)<=0) lo.pop();
-                lo.push(pt);
-            }
-            for(let i=pts.length-1;i>=0;i--){
-                const pt=pts[i];
-                while(hi.length>=2&&cross(hi[hi.length-2],hi[hi.length-1],pt)<=0) hi.pop();
-                hi.push(pt);
-            }
-            lo.pop(); hi.pop();
-            g.sil=lo.concat(hi);
-        }
-        let mnx=1e9,mxx=-1e9,mnz=1e9,mxz=-1e9;
-        for(const q of g.sil){ if(q[0]<mnx)mnx=q[0]; if(q[0]>mxx)mxx=q[0]; if(q[1]<mnz)mnz=q[1]; if(q[1]>mxz)mxz=q[1]; }
-        return {hull:g.sil,cab:[mnx+(mxx-mnx)*0.15,mnz+(mxz-mnz)*0.35,mnx+(mxx-mnx)*0.85,mnz+(mxz-mnz)*0.75]};
-    }catch(e){ return {hull:[[-0.9,-2.2],[0.9,-2.2],[0.9,2.2],[-0.9,2.2]],cab:[-0.7,-0.6,0.7,1.4]}; }
-}
 function drawCarThumb(cv,mn){
     try{
         const c=cv.getContext('2d');
@@ -6211,6 +7065,7 @@ function renderGarage(){
 }
 function b64F32(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Float32Array(u.buffer); }
 function b64U32(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Uint32Array(u.buffer); }
+/*@XINLINE:models_trains*/
 const MODEL_FLIP={};
 const carGeoCache={};
 function carGeos(name){
@@ -6287,6 +7142,7 @@ function applyQualityDetail(){
         detailedModels=want;
         window.__carDetailInit=true;
         applyCarDetail();
+        try{ buildDetailTrains(); applyTrainDetail(); }catch(e){} // v81
         try{
             const keys=[...loadedChunks.keys()];
             if(keys.length){
