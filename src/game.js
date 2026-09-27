@@ -283,8 +283,27 @@ function stairYAt(x,z,heading){
     }
     return null;
 }
-function computeDrivingY(x, z, heading, refY){
+// v85: мосты в пространственной сетке — вместо перебора всех на каждый замер
+let __brGrid=null;
+function brGrid(){
+    if(__brGrid) return __brGrid;
+    __brGrid=new Map();
+    const CELL=200;
     for(const br of BRIDGES){
+        const _bb=brBbox(br);
+        const x0=Math.floor((_bb.minX-8)/CELL), x1=Math.floor((_bb.maxX+8)/CELL);
+        const z0=Math.floor((_bb.minZ-8)/CELL), z1=Math.floor((_bb.maxZ+8)/CELL);
+        for(let cx=x0;cx<=x1;cx++) for(let cz=z0;cz<=z1;cz++){
+            const k=cx*100000+cz;
+            let a=__brGrid.get(k); if(!a){ a=[]; __brGrid.set(k,a); }
+            a.push(br);
+        }
+    }
+    return __brGrid;
+}
+function computeDrivingY(x, z, heading, refY){
+    const _lst=brGrid().get(Math.floor(x/200)*100000+Math.floor(z/200))||BRIDGES;
+    for(const br of _lst){
         const _bb=brBbox(br);
         if(x<_bb.minX-8||x>_bb.maxX+8||z<_bb.minZ-8||z>_bb.maxZ+8) continue;
         const halfW = br.width/2+0.6;
@@ -1441,6 +1460,17 @@ function signSpotFree(x,z,text){
         bucketPush(signsByChunk, chunkKeyOf(gx,gz), i);
     }
 })();
+const stopsByChunk=new Map();
+let stopsBucketsReady=false;
+function initStopsBuckets(){
+    if(stopsBucketsReady) return;
+    stopsBucketsReady=true;
+    if(typeof STOP_POINTS==='undefined'||!STOP_POINTS) return;
+    for(let i=0;i<STOP_POINTS.length;i++){
+        const gx2=Math.floor((STOP_POINTS[i].x-DIST_MIN_X)/CHUNK_SIZE), gz2=Math.floor((STOP_POINTS[i].z-DIST_MIN_Z)/CHUNK_SIZE);
+        bucketPush(stopsByChunk, chunkKeyOf(gx2,gz2), i);
+    }
+}
 
 /* =========================================================
    GROUND — сетка ЗЕМЛИ строится ИЗ ТЕХ ЖЕ узлов, что и ELEV_DATA
@@ -1628,6 +1658,86 @@ function onRails(x,z,margin){
         }
     }catch(e){}
     return false;
+}
+// v102: остановки общественного транспорта (модель из models/tram_station: стекло, крыша, скамья, реклама)
+const stopPostG=new THREE.BoxGeometry(0.09,2.5,0.09); stopPostG.translate(0,1.25,0);
+const stopRoofG=new THREE.BoxGeometry(3.2,0.09,1.7); stopRoofG.translate(0,2.55,0);
+const stopBackG=new THREE.BoxGeometry(3.0,1.5,0.06); stopBackG.translate(0,1.45,-0.72);
+const stopSideG=new THREE.BoxGeometry(0.06,1.5,1.44); stopSideG.translate(0,1.45,0);
+const stopBenchG=new THREE.BoxGeometry(2.4,0.08,0.42); stopBenchG.translate(0,0.62,-0.35);
+const stopLegG=new THREE.BoxGeometry(0.08,0.58,0.36); stopLegG.translate(0,0.29,-0.35);
+const stopSignG=new THREE.BoxGeometry(0.5,0.5,0.04);
+const stopPoleG=new THREE.CylinderGeometry(0.045,0.045,2.6,6); stopPoleG.translate(0,1.3,0);
+const stopAdG=new THREE.PlaneGeometry(1.0,1.55);
+for(const _sg of [stopPostG,stopRoofG,stopBackG,stopSideG,stopBenchG,stopLegG,stopSignG,stopPoleG,stopAdG]){ _sg.userData.shared=true; }
+const stopFrameM=new THREE.MeshLambertMaterial({color:0x2f3438});
+const stopRoofM=new THREE.MeshLambertMaterial({color:0x3d6b6f});
+const stopGlassM=new THREE.MeshLambertMaterial({color:0xbfd9e2});
+const stopBenchM=new THREE.MeshLambertMaterial({color:0x7a5230});
+const stopSignM=new THREE.MeshLambertMaterial({color:0x1a56c4});
+let stopPosterM=null;
+function stopPosterMat(){
+    if(stopPosterM) return stopPosterM;
+    try{
+        if(typeof MODELS==='undefined'||!MODELS.poster) return null;
+        const d=MODELS.poster, n=d.w*d.h;
+        const arr=new Uint8Array(n*3), raw=atob(d.d);
+        for(let i=0;i<n*3;i++) arr[i]=raw.charCodeAt(i);
+        const tx=new THREE.DataTexture(arr,d.w,d.h,THREE.RGBFormat);
+        tx.needsUpdate=true; tx.minFilter=THREE.LinearFilter; tx.magFilter=THREE.LinearFilter;
+        stopPosterM=new THREE.MeshLambertMaterial({map:tx});
+    }catch(e){ return null; }
+    return stopPosterM;
+}
+function loadChunkStops(cx,cz,chunkKey){
+    try{ initStopsBuckets(); }catch(e){} // v102: лениво, т.к. STOP_POINTS ниже по файлу
+    const idxList=stopsByChunk.get(chunkKey);
+    if(!idxList||!idxList.length) return null;
+    const group=new THREE.Group();
+    for(const si of idxList){
+        const s=STOP_POINTS[si];
+        if(tooCloseToAnyStreet(s.x,s.z,0.8,null)) continue;
+        if(circleHitsBuilding({x:s.x,z:s.z},1.9)) continue;
+        if(archFloorAt(s.x,s.z)!==null) continue;
+        if(onRails(s.x,s.z,2.0)) continue;
+        let nr=null;
+        try{ nr=nearestRoadProject(s.x,s.z); }catch(e){}
+        if(!nr||!nr.street) continue;
+        const pp=samplePath(nr.street.path,nr.s,false);
+        const dx=s.x-pp.x, dz=s.z-pp.z;
+        const dd=Math.hypot(dx,dz);
+        if(dd>9) continue;
+        const hw=Math.max(nr.street.width,nr.street.cls==='main'?6:5)/2;
+        if(dd<hw+1.0) continue;
+        const yaw=Math.atan2(pp.tx,pp.tz);
+        const toRx=pp.x-s.x, toRz=pp.z-s.z;
+        const face=Math.atan2(toRx,toRz);
+        const y=getTerrainY(s.x,s.z);
+        const g=new THREE.Group();
+        const add=(geo,mat,px,py,pz)=>{
+            const m=new THREE.Mesh(geo,mat);
+            m.position.set(px,py,pz);
+            g.add(m);
+            return m;
+        };
+        for(const px of [-1.45,1.45]){ add(stopPostG,stopFrameM,px,0,0.72); add(stopPostG,stopFrameM,px,0,-0.72); }
+        add(stopRoofG,stopRoofM,0,0,0);
+        add(stopBackG,stopGlassM,0,0,0);
+        const sl=add(stopSideG,stopGlassM,-1.47,0,0), sr=add(stopSideG,stopGlassM,1.47,0,0);
+        add(stopBenchG,stopBenchM,0,0,0);
+        add(stopLegG,stopFrameM,-0.9,0,0); add(stopLegG,stopFrameM,0.9,0,0);
+        add(stopPoleG,stopFrameM,1.75,0,0.9);
+        add(stopSignG,stopSignM,1.75,2.75,0.9);
+        const pm=stopPosterMat();
+        if(pm){ const ad=new THREE.Mesh(stopAdG,pm); ad.position.set(-1.52,1.45,0); ad.rotation.y=-Math.PI/2; g.add(ad); }
+        g.position.set(s.x,y,s.z);
+        g.rotation.y=face;
+        group.add(g);
+        try{
+            destructibles.push({kind:'stop',mesh:g,x:s.x,z:s.z,y:y,radius:1.6,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey});
+        }catch(e){}
+    }
+    return group.children.length?group:null;
 }
 function loadChunkRails(cx,cz){
     const x0=DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
@@ -2020,6 +2130,31 @@ function pickPlaqueEdge(pts){
     return best;
 }
 
+// v85: таблички через кэш (без canvas на каждую сборку чанка, без утечки текстур)
+const plaqueTexCache=new Map();
+function plaqueTextureCached(street,addr){
+    const k=(street||'')+'|'+(addr||'');
+    let t=plaqueTexCache.get(k);
+    if(t) return t;
+    t=makePlaqueTexture(street,addr);
+    plaqueTexCache.set(k,t);
+    if(plaqueTexCache.size>400){
+        const it=plaqueTexCache.keys();
+        for(let i=0;i<100;i++){ const kk=it.next().value; const tt=plaqueTexCache.get(kk); plaqueTexCache.delete(kk); try{ if(tt) tt.dispose(); }catch(e){} }
+    }
+    return t;
+}
+const plaqueMatCache=new Map();
+function plaqueMatCached(street,addr){
+    const k=(street||'')+'|'+(addr||'');
+    let m=plaqueMatCache.get(k);
+    if(m) return m;
+    m=new THREE.MeshBasicMaterial({ map:plaqueTextureCached(street,addr), polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 });
+    plaqueMatCache.set(k,m);
+    if(plaqueMatCache.size>400){ const it=plaqueMatCache.keys(); for(let i=0;i<100;i++){ plaqueMatCache.delete(it.next().value); } }
+    return m;
+}
+let plaqueGeoShared=null;
 function createAddressPlaque(bData, baseY, pts){
     const edge = pickPlaqueEdge(pts);
     if(!edge) return null;
@@ -2039,10 +2174,11 @@ function createAddressPlaque(bData, baseY, pts){
     const eL = Math.hypot(exd,ezd)||1;
     const dd = Math.max(1.2, Math.min(3.0, eL*0.08));
     const px = edge.x1+exd/eL*dd + onx*0.2, pz = edge.z1+ezd/eL*dd + onz*0.2;
-    const texture = makePlaqueTexture(bData.street, bData.addr);
+    // v85: общая геометрия + кэшированные текстура/материал
+    if(!plaqueGeoShared){ plaqueGeoShared=new THREE.PlaneGeometry(2.4, 1.38); plaqueGeoShared.userData.shared=true; }
     const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(2.4, 1.38),
-        new THREE.MeshBasicMaterial({ map:texture, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2 })
+        plaqueGeoShared,
+        plaqueMatCached(bData.street, bData.addr)
     );
     mesh.position.set(px, baseY+3.1, pz);
     mesh.rotation.y = Math.atan2(onx, onz);
@@ -2169,64 +2305,91 @@ function addBuildingWindows(merger, bi, bData, pts, baseY){
     }
 }
 
-function loadChunkBuildings(cx,cz){
-    const idxList = buildingsByChunk.get(chunkKeyOf(cx,cz));
-    if(!idxList || !idxList.length) return null;
-
-    const merger = createMeshMerger(buildingMat, true);
-    const plaques = [];
-
-    for(const bi of idxList){
+// v88: упрощение контура (Дуглас-Пекер) — меньше точек в триангуляции крыши
+function simplifyPoly(pts, tol){
+    if(!pts||pts.length<4||!tol) return pts;
+    const ring=pts.concat([pts[0]]); // v88: кольцо замкнуто — ребро замыкания тоже тестируется
+    const n=ring.length, keep=new Array(n).fill(false);
+    keep[0]=true; keep[n-1]=true;
+    const stack=[[0,n-1]], t2=tol*tol;
+    while(stack.length){
+        const se=stack.pop(), a=se[0], b=se[1];
+        const ax=ring[a][0], az=ring[a][1], bx=ring[b][0], bz=ring[b][1];
+        const dx=bx-ax, dz=bz-az, L2=(dx*dx+dz*dz)||1e-9;
+        let dmax=-1, imid=-1;
+        for(let i=a+1;i<b;i++){
+            const px=ring[i][0]-ax, pz=ring[i][1]-az;
+            let t=(px*dx+pz*dz)/L2; t=t<0?0:(t>1?1:t);
+            const qx=px-dx*t, qz=pz-dz*t, d=qx*qx+qz*qz;
+            if(d>dmax){ dmax=d; imid=i; }
+        }
+        if(dmax>t2&&imid>0){ keep[imid]=true; stack.push([a,imid],[imid,b]); }
+    }
+    const out=[];
+    for(let i=0;i<n-1;i++) if(keep[i]) out.push(ring[i]);
+    return out.length>=3?out:pts;
+}
+function buildOneBuilding(merger, plaques, bi){
         const _ad=archData.get(bi);
         if(_ad&&_ad.inner){
             buildArchBuilding(merger,plaques,bi);
-            continue;
+            return;
         }
         // Сквозные арки без двора: отдельный строитель с настоящими
         // отверстиями и крышей-капом (экструд здесь не нужен).
         if(_ad&&_ad.slots&&_ad.slots.length){
             buildSlotBuilding(merger,plaques,bi);
-            continue;
+            return;
         }
         const bData = OSM_DATA.buildings[bi];
         const rec = buildings[bi];
         const pts = rec.polygon;
         const baseY = rec.baseY, lowY = rec.lowY;
 
-        const shape = new THREE.Shape();
-        pts.forEach(([x,z],i)=>{ if(i===0) shape.moveTo(x,-z); else shape.lineTo(x,-z); });
-
-        let geometry;
-        try{
-            geometry = new THREE.ExtrudeGeometry(shape, { depth:bData.h, bevelEnabled:false, curveSegments:1 });
-        }catch(e){ continue; }
-        geometry.rotateX(-Math.PI/2);
-
-        const posAttr = geometry.attributes.position;
-        if(!posAttr) continue;
-        const pos = posAttr.array;
-        // v25: юбка — низ тянем к земле, дом не висит над склоном
-        for(let i=1;i<pos.length;i+=3){
-            if(Math.abs(pos[i])<1e-6){
-                const gy=getTerrainY(pos[i-1],pos[i+1])-0.2;
-                pos[i]=Math.min(baseY,gy);
-            }else pos[i]+=baseY;
-        }
-
-        const idxAttr = geometry.index;
-        let idxArr;
-        if(idxAttr){
-            idxArr = idxAttr.array;
-        }else{
-            const n = pos.length/3;
-            idxArr = new Uint32Array(n);
-            for(let i=0;i<n;i++) idxArr[i]=i;
-        }
-
+        // v88: ручная экструзия вместо ExtrudeGeometry (триангуляция только крыши, стены — квады)
         const c = buildingColorFor(bData);
         const col = [c.r,c.g,c.b];
-
-        merger.add(pos, idxArr, col);
+        const topY = baseY + bData.h;
+        let epts = pts;
+        try{ epts = simplifyPoly(pts, 0.35); }catch(e){}
+        if(!epts || epts.length < 3) epts = pts;
+        {
+            const n = epts.length;
+            let ccx=0, ccz=0;
+            for(const q of epts){ ccx+=q[0]; ccz+=q[1]; }
+            ccx/=n; ccz/=n;
+            const wVerts=[];
+            for(let i=0;i<n;i++){
+                const p1=epts[i], p2=epts[(i+1)%n];
+                const y1=Math.min(baseY,getTerrainY(p1[0],p1[1])-0.2), y2=Math.min(baseY,getTerrainY(p2[0],p2[1])-0.2);
+                const ex=p2[0]-p1[0], ez=p2[1]-p1[1];
+                let ox=ez, oz=-ex;
+                const mx=(p1[0]+p2[0])/2-ccx, mz=(p1[1]+p2[1])/2-ccz;
+                if(ox*mx+oz*mz<0){ ox=-ox; oz=-oz; }
+                const b1x=p1[0],b1y=y1,b1z=p1[1], b2x=p2[0],b2y=y2,b2z=p2[1];
+                const t1x=p1[0],t1y=topY,t1z=p1[1], t2x=p2[0],t2y=topY,t2z=p2[1];
+                const nx=-(ez)*(topY-y1), nz=(ex)*(topY-y1);
+                if(nx*ox+nz*oz>=0) wVerts.push(b1x,b1y,b1z, b2x,b2y,b2z, t1x,t1y,t1z, t1x,t1y,t1z, b2x,b2y,b2z, t2x,t2y,t2z);
+                else wVerts.push(t1x,t1y,t1z, b2x,b2y,b2z, b1x,b1y,b1z, t2x,t2y,t2z, b2x,b2y,b2z, t1x,t1y,t1z);
+            }
+            const wIdx=new Uint32Array(wVerts.length/3);
+            for(let i=0;i<wIdx.length;i++) wIdx[i]=i;
+            const shape=new THREE.Shape();
+            epts.forEach(function(pt,ii){ if(ii===0) shape.moveTo(pt[0],-pt[1]); else shape.lineTo(pt[0],-pt[1]); });
+            shape.closePath();
+            let rg=null;
+            try{ rg=new THREE.ShapeGeometry(shape); }catch(e){ rg=null; }
+            merger.add(wVerts, wIdx, col);
+            if(rg){
+                rg.rotateX(-Math.PI/2);
+                const rp=rg.attributes.position.array;
+                for(let i=1;i<rp.length;i+=3) rp[i]=topY;
+                const rgi=rg.index?rg.index.array:null;
+                let ri2=rgi;
+                if(!ri2){ const nn=rp.length/3; ri2=new Uint32Array(nn); for(let i=0;i<nn;i++) ri2[i]=i; }
+                merger.add(Array.from(rp), Array.from(ri2), col);
+            }
+        }
         if(bData.roof) addRoofShape(merger, pts, baseY+bData.h, col, bData.roof);
 
         // ЦОКОЛЬ: на реальном рельефе фундамент здания мог "выходить"
@@ -2255,15 +2418,50 @@ function loadChunkBuildings(cx,cz){
             const plaque = createAddressPlaque(bData, baseY, pts);
             if(plaque) plaques.push(plaque);
         }
-    }
-
-
-    const mesh = merger.build();
-    const group = new THREE.Group();
-    if(mesh) group.add(mesh);
-    for(const pl of plaques) group.add(pl);
-    if(!group.children.length) return null;
+}
+const buildJobs=new Map();
+function loadChunkBuildings(cx,cz){
+    const key=chunkKeyOf(cx,cz);
+    const idxList=buildingsByChunk.get(key);
+    if(!idxList||!idxList.length) return null;
+    // v87: здания строятся по кадрам (ближние первые), чанк не фризит
+    let px=0, pz=0;
+    try{ if(typeof playerCar!=='undefined'&&playerCar){ px=playerCar.position.x; pz=playerCar.position.z; } }catch(e){}
+    const order=idxList.slice();
+    try{
+        order.sort((a,b)=>{
+            const ra=buildings[a], rb=buildings[b];
+            const da=(ra.minX-px)*(ra.minX-px)+(ra.minZ-pz)*(ra.minZ-pz);
+            const db=(rb.minX-px)*(rb.minX-px)+(rb.minZ-pz)*(rb.minZ-pz);
+            return da-db;
+        });
+    }catch(e){}
+    const group=new THREE.Group();
+    buildJobs.set(key,{key,group,merger:createMeshMerger(buildingMat,true),plaques:[],idxList:order,i:0});
     return group;
+}
+// v87: достройка зданий квантами — горизонт подгружается без замираний
+function processBuildJobs(budgetMs){
+    if(!buildJobs.size) return;
+    const t0=performance.now(), budget=(budgetMs||6);
+    for(const job of buildJobs.values()){
+        while(job.i<job.idxList.length){
+            try{ buildOneBuilding(job.merger,job.plaques,job.idxList[job.i]); }catch(e){}
+            job.i++;
+            if(job.i%4===0&&(performance.now()-t0)>budget) return;
+        }
+        try{
+            const mesh=job.merger.build();
+            if(mesh) job.group.add(mesh);
+            for(const pl of job.plaques) job.group.add(pl);
+        }catch(e){}
+        buildJobs.delete(job.key);
+        if(!job.group.children.length){
+            try{ scene.remove(job.group); }catch(e){}
+            try{ loadedChunks.delete(job.key); }catch(e){}
+        }
+        if((performance.now()-t0)>budget) return;
+    }
 }
 
 /* =========================================================
@@ -2416,6 +2614,7 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
     // Гарантированная ширина для проезда авто: main>=6м, service>=5м
     const effW = Math.max(street.width, street.cls==='main'?6:(street.cls==='service'?5:2.5));
     const halfW = effW/2;
+    const pc=new Map(); // v86: кэш проб на одну сборку улицы
     let flare0=0, flare1=0;
     if(!street.bridge&&(street.cls==='service'||street.cls==='ped')){
         for(const _e of [0,1]){
@@ -2451,7 +2650,7 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
         mx/=L; mz/=L;
         return [mx,mz,1/Math.max(0.6,mx*_stations[i].rx+mz*_stations[i].rz)];
     };
-    let prev = null;
+    let prev = null, prevBlkR = null; // v86
     for(let i=0;i<=stepsCount;i++){
         const s = _stations[i].s;
         const p = _stations[i].p;
@@ -2465,7 +2664,7 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
         }
         hw*=_msc;
         // v80: дорога к арке не шире самой арки
-        hw=Math.min(hw, archNarrowHW(p.x,p.z,hw));
+        hw=Math.min(hw, archNarrowHWm(p.x,p.z,hw,pc)); // v86: мемоизировано
         const lx=p.x-rx*hw, lz=p.z-rz*hw;
         const rxp=p.x+rx*hw, rzp=p.z+rz*hw;
         let ly = (elevate ? elevate(lx,lz) : getRoadY(lx,lz)) + liftY;
@@ -2476,16 +2675,22 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
         if(prev){
             const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
             if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1 && !(street.bridge&&street.cls==='ped'&&pedCoveredByBridge(midX,midZ,street.path))){
-                // v80: полоса доводится до препятствия клипом — стыки без швов и земли
-                const _rTest=(t)=>{
-                    const _qx=prev.p.x+(cur.p.x-prev.p.x)*t, _qz=prev.p.z+(cur.p.z-prev.p.z)*t;
-                    return (doClip&&insideHigherRoad(_qx,_qz,street.cls,street))||solidBuildingAt(_qx,_qz);
-                };
-                const _tR2=stripClipT(_rTest)||[0,0];
-                const _L=(a,b)=>a+(b-a)*_tR2[0], _L2=(a,b)=>a+(b-a)*_tR2[1];
-                const verts=[_L(prev.l.x,cur.l.x),_L(prev.l.y,cur.l.y),_L(prev.l.z,cur.l.z), _L(prev.r.x,cur.r.x),_L(prev.r.y,cur.r.y),_L(prev.r.z,cur.r.z), _L2(prev.l.x,cur.l.x),_L2(prev.l.y,cur.l.y),_L2(prev.l.z,cur.l.z), _L2(prev.r.x,cur.r.x),_L2(prev.r.y,cur.r.y),_L2(prev.r.z,cur.r.z)];
-                merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
-            }
+                // v86: станции один раз, квад целиком без проб
+                if(prevBlkR===null) prevBlkR=roadStationBlk(prev.p,street,pc,doClip?1:0);
+                const curBlkR=roadStationBlk(cur.p,street,pc,doClip?1:0);
+                if(!(prevBlkR&&curBlkR)){
+                    let u0=0, u1=1;
+                    if(prevBlkR||curBlkR){
+                        const _tR2=stripClipT2(prev.p,cur.p,roadTestAt,street,pc,doClip?1:0);
+                        if(_tR2){ u0=_tR2[0]; u1=_tR2[1]; }
+                        else { prev=cur; prevBlkR=curBlkR; continue; }
+                    }
+                    const verts=[_lp(prev.l.x,cur.l.x,u0),_lp(prev.l.y,cur.l.y,u0),_lp(prev.l.z,cur.l.z,u0), _lp(prev.r.x,cur.r.x,u0),_lp(prev.r.y,cur.r.y,u0),_lp(prev.r.z,cur.r.z,u0), _lp(prev.l.x,cur.l.x,u1),_lp(prev.l.y,cur.l.y,u1),_lp(prev.l.z,cur.l.z,u1), _lp(prev.r.x,cur.r.x,u1),_lp(prev.r.y,cur.r.y,u1),_lp(prev.r.z,cur.r.z,u1)];
+                    merger.add(verts, [0,1,2,1,3,2], [1,1,1]);
+                }
+                prevBlkR=curBlkR;
+            } else { prevBlkR=null; }
+            prev=cur;
         }
 
         if(i===0 && p.x>=x0 && p.x<x1 && p.z>=z0 && p.z<z1 && !(doClip && insideHigherRoad(p.x,p.z,street.cls,street)) && !solidBuildingAt(p.x,p.z)){
@@ -2514,24 +2719,14 @@ function insideAnyRoad(x,z,exclude){
 }
 // v79: клип полосы по параметру t вместо дропа квада: [t0,t1] видимой части или null.
 // Убирает просветы на стыках: полоса доводится до препятствия, а не рвется целым куском.
-function stripClipT(testFull){
-    try{
-        const a=testFull(0), b=testFull(1);
-        if(a&&b) return null;
-        if(!a&&!b) return [0,1];
-        const pull=(Pb,Qb)=>{ let lo=0,hi=1; // v84: 4 итерации
-            for(let k=0;k<4;k++){ const m=(lo+hi)/2; if(testFull(Pb+(Qb-Pb)*m)) lo=m; else hi=m; }
-            return hi; };
-        if(a) return [pull(0,1),1];
-        return [0,1-pull(1,0)];
-    }catch(e){ return [0,1]; }
-}
+// v86: stripClipT удален — вместо него stripClipT2 без замыканий и аллокаций (см. блок мемоизации перед markClip).
 function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW){
     if(street.cls!=='main' && street.cls!=='service') return;
     const path = street.path;
     if(path.total<0.3) return;
     const effW = Math.max(street.width, street.cls==='main'?6:5);
     const swW = (forceW!==undefined)?forceW:(street.cls==='main'?2.2:1.6);
+    const pc=new Map(); // v86: кэш проб на одну сборку улицы
     const gap = street.bridge?0:-0.35;
     // Тротуары моста (пролёт над дорогами) не режем; обычные — режем.
     const doClipSw = !street.bridge;
@@ -2553,14 +2748,14 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW)
         return [mx,mz,1/Math.max(0.6,mx*_stations[i].rx+mz*_stations[i].rz)];
     };
     for(const side of [-1,1]){
-        let prev = null;
+        let prev = null, prevBlk = null;
         for(let i=0;i<=stepsCount;i++){
             const s = _stations[i].s;
             const p = _stations[i].p;
             const _mt=_miter(i);
             const rx=_mt[0], rz=_mt[1], _msc=_mt[2];
             // v80: у арок тротуар идет по суженной дороге
-            const _eWn=archNarrowHW(p.x,p.z,effW);
+            const _eWn=archNarrowHWm(p.x,p.z,effW,pc); // v86: мемоизировано
             const inOff = side*(_eWn/2+gap)*_msc, outOff = side*(_eWn/2+gap+swW)*_msc;
             const ax=p.x+rx*inOff, az=p.z+rz*inOff;
             const bx=p.x+rx*outOff, bz=p.z+rz*outOff;
@@ -2572,19 +2767,21 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW)
             if(prev){
                 const midX=(prev.p.x+cur.p.x)/2, midZ=(prev.p.z+cur.p.z)/2;
                 if(midX>=x0 && midX<x1 && midZ>=z0 && midZ<z1){
-                    // v79: полоса доводится до препятствия (дорога/стена/арка), дыр нет
-                    const _swTest=(t)=>{
-                        const _cx=(prev.ax+prev.bx)/2+(((cur.ax+cur.bx)/2-(prev.ax+prev.bx)/2)*t);
-                        const _cz=(prev.az+prev.bz)/2+(((cur.az+cur.bz)/2-(prev.az+prev.bz)/2)*t);
-                        const _ax2=prev.ax+(cur.ax-prev.ax)*t, _az2=prev.az+(cur.az-prev.az)*t;
-                        const _bx2=prev.bx+(cur.bx-prev.bx)*t, _bz2=prev.bz+(cur.bz-prev.bz)*t;
-                        return (doClipSw&&insideAnyRoad(_cx,_cz,street))||solidBuildingAt(_cx,_cz)||solidBuildingAt(_ax2,_az2)||solidBuildingAt(_bx2,_bz2)||archFloorAt(_cx,_cz)!==null||driveAt(_cx,_cz)||driveAt(_ax2,_az2)||driveAt(_bx2,_bz2);
-                    };
-                    const _tR=stripClipT(_swTest)||[0,0];
-                    const _L=(a,b)=>a+(b-a)*_tR[0], _L2=(a,b)=>a+(b-a)*_tR[1];
-                    const verts=[_L(prev.ax,cur.ax),_L(prev.ay,cur.ay),_L(prev.az,cur.az), _L(prev.bx,cur.bx),_L(prev.by,cur.by),_L(prev.bz,cur.bz), _L2(prev.ax,cur.ax),_L2(prev.ay,cur.ay),_L2(prev.az,cur.az), _L2(prev.bx,cur.bx),_L2(prev.by,cur.by),_L2(prev.bz,cur.bz)];
-                    merger.add(verts,side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],[1,1,1]); // v23: side=-1 был невидим
-                }
+                    // v86: станции пробуются один раз, квад целиком — без проб; решения те же
+                    if(prevBlk===null) prevBlk=swStationBlk(prev,street,pc,doClipSw?1:0);
+                    const curBlk=swStationBlk(cur,street,pc,doClipSw?1:0);
+                    if(!(prevBlk&&curBlk)){
+                        let t0=0, t1=1;
+                        if(prevBlk||curBlk){
+                            const _tR=stripClipT2(prev,cur,swTestAt,street,pc,doClipSw?1:0);
+                            if(_tR){ t0=_tR[0]; t1=_tR[1]; }
+                            else { prev=cur; prevBlk=curBlk; continue; }
+                        }
+                        const verts=[_lp(prev.ax,cur.ax,t0),_lp(prev.ay,cur.ay,t0),_lp(prev.az,cur.az,t0), _lp(prev.bx,cur.bx,t0),_lp(prev.by,cur.by,t0),_lp(prev.bz,cur.bz,t0), _lp(prev.ax,cur.ax,t1),_lp(prev.ay,cur.ay,t1),_lp(prev.az,cur.az,t1), _lp(prev.bx,cur.bx,t1),_lp(prev.by,cur.by,t1),_lp(prev.bz,cur.bz,t1)];
+                        merger.add(verts,side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],[1,1,1]);
+                    }
+                    prevBlk=curBlk;
+                } else { prevBlk=null; }
             }
             prev=cur;
         }
@@ -2641,32 +2838,76 @@ function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
 
 // v78: конец разметки ровно по краю пересекаемой дороги (укоротить/удлинить,
 // на чужом полотне не рисовать; кусок между двумя стыками не нужен)
-function markClip(street,ax,az,bx,bz){
+// v86: мемоизация точечных проб (корзины 0.1м) + статические тесты без замыканий.
+// Решения те же, что раньше, геометрия та же — меньше запросов и мусора при сборке чанка.
+function pcKey(x,z){ return ((x*10)|0)+':'+((z*10)|0); }
+function pcSet(pc,k,v){ if(pc.size>6000)pc.clear(); pc.set(k,v); return v; }
+function mSolid(x,z,pc){ const k='s'+pcKey(x,z); let v=pc.get(k); if(v===undefined) v=pcSet(pc,k,solidBuildingAt(x,z)?1:0); return v; }
+function mArch(x,z,pc){ const k='a'+pcKey(x,z); let v=pc.get(k); if(v===undefined) v=pcSet(pc,k,archFloorAt(x,z)!==null?1:0); return v; }
+function mDrive(x,z,pc){ const k='d'+pcKey(x,z); let v=pc.get(k); if(v===undefined) v=pcSet(pc,k,driveAt(x,z)?1:0); return v; }
+function mJunct(x,z,pc){ const k='j'+pcKey(x,z); let v=pc.get(k); if(v===undefined) v=pcSet(pc,k,insideJunction(x,z)?1:0); return v; }
+function mRoad(street,x,z,pc){ const sid=(street._idx===undefined)?-1:street._idx; const k='r'+sid+':'+pcKey(x,z); let v=pc.get(k); if(v===undefined) v=pcSet(pc,k,insideAnyRoad(x,z,street)?1:0); return v; }
+function mHiRoad(cls,street,x,z,pc){ const sid=(street._idx===undefined)?-1:street._idx; const k='h'+cls+':'+sid+':'+pcKey(x,z); let v=pc.get(k); if(v===undefined) v=pcSet(pc,k,insideHigherRoad(x,z,cls,street)?1:0); return v; }
+function markClipInfo(street,x,z,pc){ return (mSolid(x,z,pc)||mJunct(x,z,pc)||mRoad(street,x,z,pc))?true:false; }
+// Статические тесты полосы (P0/P1 — существующие объекты станций, без аллокаций)
+function swTestAt(P0,P1,t,street,pc,flag){
+    const cx=(P0.ax+P0.bx)/2+(((P1.ax+P1.bx)/2-(P0.ax+P0.bx)/2)*t);
+    const cz=(P0.az+P0.bz)/2+(((P1.az+P1.bz)/2-(P0.az+P0.bz)/2)*t);
+    const ax2=P0.ax+(P1.ax-P0.ax)*t, az2=P0.az+(P1.az-P0.az)*t;
+    const bx2=P0.bx+(P1.bx-P0.bx)*t, bz2=P0.bz+(P1.bz-P0.bz)*t;
+    return ((flag&&mRoad(street,cx,cz,pc))||mSolid(cx,cz,pc)||mSolid(ax2,az2,pc)||mSolid(bx2,bz2,pc)||mArch(cx,cz,pc)||mDrive(cx,cz,pc)||mDrive(ax2,az2,pc)||mDrive(bx2,bz2,pc))?true:false;
+}
+function swStationBlk(P,street,pc,flag){
+    const cx=(P.ax+P.bx)/2, cz=(P.az+P.bz)/2;
+    return ((flag&&mRoad(street,cx,cz,pc))||mSolid(cx,cz,pc)||mSolid(P.ax,P.az,pc)||mSolid(P.bx,P.bz,pc)||mArch(cx,cz,pc)||mDrive(cx,cz,pc)||mDrive(P.ax,P.az,pc)||mDrive(P.bx,P.bz,pc))?true:false;
+}
+function roadTestAt(P0,P1,t,street,pc,flag){
+    const qx=P0.x+(P1.x-P0.x)*t, qz=P0.z+(P1.z-P0.z)*t;
+    return ((flag&&mHiRoad(street.cls,street,qx,qz,pc))||mSolid(qx,qz,pc))?true:false;
+}
+function roadStationBlk(P,street,pc,flag){
+    return ((flag&&mHiRoad(street.cls,street,P.x,P.z,pc))||mSolid(P.x,P.z,pc))?true:false;
+}
+const _clipOut=[0,0];
+function stripClipT2(P0,P1,fn,street,pc,flag){
     try{
-        // v79: любое препятствие (чужое полотно вплоть до кромки, стены, зона перекрестка)
-        // режет линию по границе; оба конца внутри = не рисовать
-        const info=(x,z)=>{
-            if(solidBuildingAt(x,z)||insideJunction(x,z)) return true;
-            return insideAnyRoad(x,z,street);
-        };
-        const ia=info(ax,az), ib=info(bx,bz);
+        const a=fn(P0,P1,0,street,pc,flag), b=fn(P0,P1,1,street,pc,flag);
+        if(a&&b) return null;
+        if(!a&&!b){ _clipOut[0]=0; _clipOut[1]=1; return _clipOut; }
+        const pull=(Pb,Qb)=>{ let lo=0,hi=1;
+            for(let k=0;k<4;k++){ const m=(lo+hi)/2; if(fn(P0,P1,Pb+(Qb-Pb)*m,street,pc,flag)) lo=m; else hi=m; }
+            return hi; };
+        if(a){ _clipOut[0]=pull(0,1); _clipOut[1]=1; return _clipOut; }
+        _clipOut[0]=0; _clipOut[1]=1-pull(1,0); return _clipOut;
+    }catch(e){ _clipOut[0]=0; _clipOut[1]=1; return _clipOut; }
+}
+function _lp(a,b,t){ return a+(b-a)*t; }
+const _mcOut=[0,0,0,0];
+function markClip(street,ax,az,bx,bz,pc){
+    try{
+        const ia=markClipInfo(street,ax,az,pc), ib=markClipInfo(street,bx,bz,pc);
         if(ia&&ib) return null;
-        // v79: середина внутри препятствия (касательный проход) — не рисовать
-        if(!ia&&!ib&&info((ax+bx)/2,(az+bz)/2)) return null;
-        const pull=(P,Q)=>{ // v84: 4 итерации достаточно (точность ~0.2м на кваде 3.5м)
+        if(!ia&&!ib&&markClipInfo(street,(ax+bx)/2,(az+bz)/2,pc)) return null;
+        let anx=ax,anz=az,bnx=bx,bnz=bz;
+        const pull=(Px,Pz,Qx,Qz)=>{
             let lo=0, hi=1;
             for(let k=0;k<4;k++){
                 const m=(lo+hi)/2;
-                const mx=P.x+(Q.x-P.x)*m, mz=P.z+(Q.z-P.z)*m;
-                if(info(mx,mz)) lo=m; else hi=m;
+                if(markClipInfo(street,Px+(Qx-Px)*m,Pz+(Qz-Pz)*m,pc)) lo=m; else hi=m;
             }
-            return {x:P.x+(Q.x-P.x)*hi, z:P.z+(Q.z-P.z)*hi};
+            return [Px+(Qx-Px)*hi,Pz+(Qz-Pz)*hi];
         };
-        let A={x:ax,z:az}, B={x:bx,z:bz};
-        if(ia&&!ib) A=pull(A,B);
-        else if(ib&&!ia) B=pull(B,A);
-        return [A.x,A.z,B.x,B.z];
-    }catch(e){ return [ax,az,bx,bz]; }
+        if(ia&&!ib){ const r=pull(ax,az,bx,bz); anx=r[0]; anz=r[1]; }
+        else if(ib&&!ia){ const r=pull(bx,bz,ax,az); bnx=r[0]; bnz=r[1]; }
+        _mcOut[0]=anx; _mcOut[1]=anz; _mcOut[2]=bnx; _mcOut[3]=bnz;
+        return _mcOut;
+    }catch(e){ _mcOut[0]=ax; _mcOut[1]=az; _mcOut[2]=bx; _mcOut[3]=bz; return _mcOut; }
+}
+function archNarrowHWm(x,z,hw,pc){
+    const k='n'+pcKey(x,z)+':'+Math.round(hw*2);
+    let v=pc.get(k);
+    if(v===undefined) v=pcSet(pc,k,archNarrowHW(x,z,hw));
+    return v;
 }
 function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
     const path = street.path;
@@ -2675,6 +2916,7 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
     const markW=0.14, yOff=0.03, subLen=3.5; // v32: разметка ниже, не прошивает кузов
 
     function line(perpOffset, dash, gap){
+        const pc=new Map(); // v86: кэш проб разметки
         for(let s=0; s<path.total; s+=dash+gap){
             const sEnd=Math.min(s+dash, path.total);
             const subSteps=Math.max(1, Math.round((sEnd-s)/subLen));
@@ -2687,11 +2929,11 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
                 const ra=-pa.tz, rza=pa.tx, rb=-pb.tz, rzb=pb.tx;
                 // v80: у арок линии идут по суженной дороге
                 const _bHW=Math.max(street.width, street.cls==='main'?6:5)/2;
-                const _oA=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHW(pa.x,pa.z,_bHW)-0.35));
-                const _oB=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHW(pb.x,pb.z,_bHW)-0.35));
+                const _oA=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHWm(pa.x,pa.z,_bHW,pc)-0.35));
+                const _oB=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHWm(pb.x,pb.z,_bHW,pc)-0.35));
                 let ax=pa.x+ra*_oA, az=pa.z+rza*_oA;
                 let bx=pb.x+rb*_oB, bz=pb.z+rzb*_oB;
-                const _mc=markClip(street,ax,az,bx,bz);
+                const _mc=markClip(street,ax,az,bx,bz,pc); // v86: мемоизировано
                 if(!_mc) continue;
                 ax=_mc[0]; az=_mc[1]; bx=_mc[2]; bz=_mc[3];
                 const _ay0=(elevate?elevate(ax,az):getRoadY(ax,az)), _by0=(elevate?elevate(bx,bz):getRoadY(bx,bz));
@@ -2729,7 +2971,7 @@ function loadChunkRoads(cx,cz){
     let any = false;
 
 
-    for(const street of STREETS){
+    for(const street of STREETS){ try{ // v92
         const bb = street.bbox;
         if(bb.maxX < x0-margin || bb.minX > x1+margin) continue;
         if(bb.maxZ < z0-margin || bb.minZ > z1+margin) continue;
@@ -2784,7 +3026,7 @@ function loadChunkRoads(cx,cz){
         if(street.bridge && (street.cls==='main'||street.cls==='service')) addSidewalkRibbonsClipped(mergerSidewalk, effStreet, elevateFn, x0,x1,z0,z1, 1.2);
         if(street.cls==='ped' && !street.bridge) addPedEdgeFadeClipped(mergerPedEdge, street, elevateFn, x0,x1,z0,z1);
         if(street.cls==='main') addMarkingsClipped(mergerMark, effStreet, x0,x1,z0,z1, elevateFn);
-    }
+    }catch(e){ try{ window.__chunkErr=window.__chunkErr||{}; const ks=Object.keys(window.__chunkErr); if(ks.length<40) window.__chunkErr[(cx+','+cz)+':street:'+street._idx]=String((e&&e.message)||e); }catch(_){} } }
 
     if(!any) return null;
 
@@ -3401,8 +3643,10 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
 
     if(detailedModels&&treeGeosReady()){ try{buildDetailTrees(group,treeList,chunkKey,destructibles);}catch(e){} }
     else if(treeList.length){
-        const trunkIM=new THREE.InstancedMesh(trunkGeoUnit,trunkMatShared,treeList.length);
-        const crownIM=new THREE.InstancedMesh(crownGeoUnit,crownMatShared,treeList.length*4);
+        const _fir=(typeof MODELS!=='undefined'&&MODELS.fir&&typeof detailedModels!=='undefined'&&!detailedModels); // v102: ель на низком/среднем
+        const _tgeo=_fir?firGeos()[0]:trunkGeoUnit, _lgeo=_fir?firGeos()[1]:crownGeoUnit;
+        const trunkIM=new THREE.InstancedMesh(_tgeo,trunkMatShared,treeList.length);
+        const crownIM=new THREE.InstancedMesh(_lgeo,crownMatShared,treeList.length*4);
         trunkIM.frustumCulled=false; crownIM.frustumCulled=false;
         treeList.forEach((tp,idx)=>{
             const bm=treeBaseMatrices(tp);
@@ -3463,12 +3707,18 @@ function moverPose(r,dt){
     const x=p.x+rx*mag+(r.ox||0), z=p.z+rz*mag+(r.oz||0);
     const heading=Math.atan2(p.tx*r.dir,p.tz*r.dir);
     const fx=Math.sin(heading), fz=Math.cos(heading);
-    const fY=computeDrivingY(x+fx*1.48,z+fz*1.48,heading), bY=computeDrivingY(x-fx*1.48,z-fz*1.48,heading);
-    const pitch=Math.max(-0.4,Math.min(0.4,-Math.atan2(fY-bY,2.96)));
     const y=computeDrivingY(x,z,heading,r.y);
-    const _rRx=-fz, _rRz=fx;
-    const _rY=computeDrivingY(x+_rRx*0.85,z+_rRz*0.85,heading), _lY=computeDrivingY(x-_rRx*0.85,z-_rRz*0.85,heading);
-    const _roll=onBridgeDeck(x,z,y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(_lY-_rY,1.7)));
+    // v85: наклон по порогу — пересчет если сдвиг >1.5м или старше 30 кадров
+    let pitch=r._tP||0, _roll=r._tR||0;
+    const _tc=r._tc;
+    if(!_tc||Math.hypot(x-_tc.x,z-_tc.z)>1.5||(frameNo-_tc.n)>30){
+        const fY=computeDrivingY(x+fx*1.48,z+fz*1.48,heading), bY=computeDrivingY(x-fx*1.48,z-fz*1.48,heading);
+        pitch=Math.max(-0.4,Math.min(0.4,-Math.atan2(fY-bY,2.96)));
+        const _rRx=-fz, _rRz=fx;
+        const _rY=computeDrivingY(x+_rRx*0.85,z+_rRz*0.85,heading), _lY=computeDrivingY(x-_rRx*0.85,z-_rRz*0.85,heading);
+        _roll=onBridgeDeck(x,z,y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(_lY-_rY,1.7)));
+        r._tP=pitch; r._tR=_roll; r._tc={x,z,n:frameNo};
+    }
     r.x=x; r.z=z; r.y=y;
     _pkE.set(pitch,heading,_roll,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(x,y,z); if(typeof r!=='undefined'&&r&&r.detail){ _pkS.set(0.67,0.67,0.67); } else { _pkS.set(1,1,1); }
     _pkM.compose(_pkP,_pkQ,_pkS);
@@ -3527,6 +3777,84 @@ function railIMsDirty(){
 
 
 
+// v102: детальный трамвай (models/tram) + ель (models/furtree) + вертолет
+function tramHQGeos(){
+    if(window.__tramHQG) return window.__tramHQG;
+    const T=MODELS.tramHQ, arr=[];
+    for(let mi=0;mi<T.parts.length;mi++){
+        const part=T.parts[mi];
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(part.p),3));
+        g.setAttribute('uv',new THREE.Float32BufferAttribute(b64F32(part.u),2));
+        g.setIndex(Array.from(b64U32(part.i)));
+        g.computeVertexNormals();
+        g.userData.shared=true;
+        arr.push(g);
+    }
+    window.__tramHQG=arr; return arr;
+}
+function tramHQMat(k){
+    const ck='__tramHQM'+k;
+    if(window[ck]) return window[ck];
+    const M=MODELS.tramTex[['m0','m1'][k]];
+    const n=M.w*M.h, arr=new Uint8Array(n*3), raw=atob(M.d);
+    for(let i=0;i<n*3;i++) arr[i]=raw.charCodeAt(i);
+    const tx=new THREE.DataTexture(arr,M.w,M.h,THREE.RGBFormat);
+    tx.needsUpdate=true; tx.minFilter=THREE.LinearFilter; tx.magFilter=THREE.LinearFilter; tx.flipY=true;
+    const m=new THREE.MeshLambertMaterial({map:tx});
+    window[ck]=m; return m;
+}
+let tramHQIM0=null, tramHQIM1=null;
+let firTrunkGeo=null, firLeafGeo=null;
+function firGeos(){
+    if(firTrunkGeo) return [firTrunkGeo,firLeafGeo];
+    const F=MODELS.fir;
+    const tg=new THREE.BufferGeometry();
+    tg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(F.trunk),3));
+    tg.computeVertexNormals(); tg.userData.shared=true;
+    const lg=new THREE.BufferGeometry();
+    lg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(F.leaf),3));
+    lg.computeVertexNormals(); lg.userData.shared=true;
+    firTrunkGeo=tg; firLeafGeo=lg;
+    return [tg,lg];
+}
+function updateHeli(dt){
+    try{
+        const fwd=keys.w||keys.W||keys.KeyW||keys.ArrowUp||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y<-0.2);
+        const rev=keys.s||keys.S||keys.KeyS||keys.ArrowDown||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y>0.2);
+        const sL=(keys.a||keys.A||keys.KeyA||keys.ArrowLeft)?1:0, sR=(keys.d||keys.D||keys.KeyD||keys.ArrowRight)?1:0;
+        const jx=(typeof joystickState!=='undefined'&&Math.abs(joystickState.x)>0.15)?joystickState.x:0;
+        playerCar.rotation.y+=(sR-sL+jx)*1.7*dt;
+        const yaw=playerCar.rotation.y;
+        const fx=Math.sin(yaw), fz=Math.cos(yaw);
+        if(typeof playerSpeed==='undefined') playerSpeed=0;
+        if(fwd) playerSpeed=Math.min(28,playerSpeed+14*dt);
+        else if(rev) playerSpeed=Math.max(0,playerSpeed-20*dt);
+        else playerSpeed*=Math.pow(0.5,dt);
+        const surfY=getRoadY(playerCar.position.x,playerCar.position.z);
+        const cruise=surfY+2+playerSpeed*1.1;
+        const targetY=Math.min(surfY+80,Math.max(surfY+1.2,cruise));
+        const stepX=fx*playerSpeed*dt, stepZ=fz*playerSpeed*dt;
+        if(playerCar.position.y<surfY+9){
+            const moved=moveWithBuildingCollision(playerCar,stepX,stepZ,BODY_RADIUS);
+            if(!moved){
+                playerSpeed*=0.4;
+                if(typeof collisionCooldown!=='undefined'&&collisionCooldown<=0&&typeof lowSpeed==='function'&&!lowSpeed()){ collisionCooldown=1.0; try{ addWanted(1); audioCrash('car'); }catch(e){} }
+            }
+        }else{
+            playerCar.position.x+=stepX; playerCar.position.z+=stepZ;
+        }
+        playerCar.position.y+=(targetY-playerCar.position.y)*Math.min(1,3*dt);
+        const gy=getRoadY(playerCar.position.x,playerCar.position.z);
+        if(playerCar.position.y<gy+1.2) playerCar.position.y=gy+1.2;
+        if(playerCar.position.y>gy+80) playerCar.position.y=gy+80;
+        playerCar.rotation.x=THREE.MathUtils.lerp(playerCar.rotation.x||0,THREE.MathUtils.clamp(-playerSpeed*0.012,-0.35,0.1),Math.min(1,4*dt));
+        playerCar.rotation.z=THREE.MathUtils.lerp(playerCar.rotation.z||0,THREE.MathUtils.clamp(-(sR-sL+jx)*0.3,-0.4,0.4),Math.min(1,4*dt));
+        playerCar.position.x=THREE.MathUtils.clamp(playerCar.position.x,DIST_MIN_X+3,DIST_MAX_X-3);
+        playerCar.position.z=THREE.MathUtils.clamp(playerCar.position.z,DIST_MIN_Z+3,DIST_MAX_Z-3);
+        if(typeof collisionCooldown!=='undefined'&&collisionCooldown>0){ collisionCooldown-=dt; if(collisionCooldown<0) collisionCooldown=0; }
+    }catch(e){}
+}
 function createRailVehicles(){
     try{
         if(typeof RAIL_DATA==='undefined'||!RAIL_DATA) return;
@@ -3695,6 +4023,14 @@ function createRailVehicles(){
             const _nWh=N*4+10*7*4;
             wheelIM=new THREE.InstancedMesh(_whG,_dark,_nWh);
             for(const im of [tramBodyIM,tramWinIM,tramMastIM,tramBarIM,tramRoofIM,tramEndIM,wheelIM]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(im); }
+            try{ // v102: детальный трамвай
+                if(typeof MODELS!=='undefined'&&MODELS.tramHQ){
+                    const _tg=tramHQGeos();
+                    tramHQIM0=new THREE.InstancedMesh(_tg[0],tramHQMat(0),N);
+                    tramHQIM1=new THREE.InstancedMesh(_tg[1],tramHQMat(1),N);
+                    for(const im of [tramHQIM0,tramHQIM1]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.visible=false; scene.add(im); }
+                }
+            }catch(e){}
             _tspots.forEach((sp,i)=>{
                 railVehicles.push({kind:'tram',route:sp.route,s:sp.s,dir:sp.dir,speed:12,lat:0,dwell:0,spin:0,idx:i,wheelBase:i*4,wheelZ:3.5,units:[{off:0,x:0,z:0,y:0}],x:0,z:0,fx:0,fz:1});
             });
@@ -3815,6 +4151,7 @@ function placeRailVehicle(v){
             setRailPart(tramEndIM,v.idx*2+1,px-fx*5.45,gy+2.05,pz-fz*5.45,yaw,_pitch,_roll);
             setRailPart(tramMastIM,v.idx,px,gy+3.95,pz,yaw,_pitch,_roll);
             setRailPart(tramBarIM,v.idx,px,gy+5.05,pz,yaw,_pitch,_roll);
+            if(typeof tramHQIM0!=='undefined'&&tramHQIM0&&tramHQIM0.visible){ setRailPart(tramHQIM0,v.idx,px,gy,pz,yaw,_pitch,_roll); setRailPart(tramHQIM1,v.idx,px,gy,pz,yaw,_pitch,_roll); tramHQIM0.instanceMatrix.needsUpdate=true; tramHQIM1.instanceMatrix.needsUpdate=true; } // v102
             putWh(v.wheelBase,u.wheelZ||3.5);
         }else if(u.isLoco){
             setRailPart(locoIM,u.locoI,px,gy+2.1,pz,yaw,_pitch,_roll);
@@ -3888,6 +4225,8 @@ function applyTrainDetail(){
         if(typeof locoIM!=='undefined'&&locoIM){ locoIM.visible=!det; locoCabIM.visible=!det; }
         if(typeof wagonIM!=='undefined'&&wagonIM){ wagonIM.visible=!det; }
         for(const im of trainDetailIMs){ im.visible=!!det; }
+        if(typeof tramHQIM0!=='undefined'&&tramHQIM0){ tramHQIM0.visible=!!det; tramHQIM1.visible=!!det; } // v102
+        if(typeof tramBodyIM!=='undefined'&&tramBodyIM){ const _sv=!det; tramBodyIM.visible=_sv; tramWinIM.visible=_sv; tramRoofIM.visible=_sv; tramEndIM.visible=_sv; }
     }catch(e){}
 }
 function updateRailVehicles(dt){
@@ -4412,7 +4751,7 @@ function loadChunkParked(cx,cz,chunkKey){
     const parkSpots=spots.filter((c,i)=>i%2===0&&!c.onRoad); // v26: стоящие только вне дороги
     const ncol=PARKED_COLORS.length;
     const useDetP=detailedModels&&treeGeosReady();
-    const detModels=useDetP?Object.keys(MODELS.cars).filter(n=>n!=='police'):[];
+    const detModels=useDetP?Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow') /*v102*/:[];
     const detOff=detModels.length?Math.abs((cx*31+cz*17)|0)%detModels.length:0;
     const detSub=[];
     for(let k=0;k<6&&k<detModels.length;k++) detSub.push(detModels[(detOff+k)%detModels.length]);
@@ -4937,18 +5276,21 @@ function loadChunk(cx,cz){
     const group = new THREE.Group();
     scene.add(group);
 
+    // v92: битая часть не гасит весь чанк; виновник пишется в window.__chunkErr
+    const tryPart=(label,fn)=>{ try{ return fn(); }catch(e){ try{ window.__chunkErr=window.__chunkErr||{}; const ks=Object.keys(window.__chunkErr); if(ks.length<40) window.__chunkErr[key+':'+label]=String((e&&e.message)||e); }catch(_){} return null; } };
     const parts = [
-        loadChunkGround(cx,cz),
-        loadChunkBuildings(cx,cz),
-        loadChunkRoads(cx,cz),
-        loadChunkBridgeExtras(cx,cz),
-        loadChunkPassages(cx,cz),
-        loadChunkCrossings(cx,cz),
-        loadChunkTreesAndLights(cx,cz,key),
-        loadChunkSigns(cx,cz,key),
-        loadChunkRoadSigns(cx,cz,key),
-        loadChunkParked(cx,cz,key),
-        loadChunkRails(cx,cz)
+        tryPart('ground',()=>loadChunkGround(cx,cz)),
+        tryPart('buildings',()=>loadChunkBuildings(cx,cz)),
+        tryPart('roads',()=>loadChunkRoads(cx,cz)),
+        tryPart('bridgeExtras',()=>loadChunkBridgeExtras(cx,cz)),
+        tryPart('passages',()=>loadChunkPassages(cx,cz)),
+        tryPart('crossings',()=>loadChunkCrossings(cx,cz)),
+        tryPart('treesLights',()=>loadChunkTreesAndLights(cx,cz,key)),
+        tryPart('signs',()=>loadChunkSigns(cx,cz,key)),
+        tryPart('roadSigns',()=>loadChunkRoadSigns(cx,cz,key)),
+        tryPart('parked',()=>loadChunkParked(cx,cz,key)),
+        tryPart('rails',()=>loadChunkRails(cx,cz)),
+        tryPart('stops',()=>loadChunkStops(cx,cz,key))
     ];
     for(const p of parts) if(p) group.add(p);
 
@@ -4970,6 +5312,7 @@ function unloadChunk(cx,cz){
     for(let i=destructibles.length-1;i>=0;i--){
         if(destructibles[i].chunkKey===key) destructibles.splice(i,1);
     }
+    try{ buildJobs.delete(key); }catch(e){} // v87: отмена недостроя
     parkedByChunk.delete(key);
     moversByChunk.delete(key); // v23
     signFallByChunk.delete(key); // v57
@@ -5003,6 +5346,30 @@ function updateChunkStreaming(dt, force){
             unloadChunk(cx,cz);
         }
     }
+    // v89: предиктив по вектору — грузим заранее то, куда едем (в простое и на ходу);
+    // чанки мелкие (150м) оставляем: дешевле сборка и меньше памяти, чем крупные
+    try{
+        const _now=performance.now()/1000;
+        const _ppx=playerCar.position.x, _ppz=playerCar.position.z;
+        if(updateChunkStreaming._lx!==undefined&&updateChunkStreaming._lt!==undefined){
+            const _dt=Math.max(0.05,_now-updateChunkStreaming._lt);
+            const _vx=(_ppx-updateChunkStreaming._lx)/_dt, _vz=(_ppz-updateChunkStreaming._lz)/_dt;
+            const _sp=Math.hypot(_vx,_vz);
+            if(_sp>12){
+                const _ax=_ppx+_vx/_sp*_sp*5.0, _az=_ppz+_vz/_sp*_sp*5.0;
+                const _ac=chunkOf(_ax,_az);
+                for(let _ox=-1;_ox<=1;_ox++)for(let _oz=-1;_oz<=1;_oz++){
+                    const _ccx=_ac[0]+_ox, _ccz=_ac[1]+_oz;
+                    const _ddx=_ccx-pcx, _ddz=_ccz-pcz;
+                    if(_ddx*_ddx+_ddz*_ddz>UNLOAD_RADIUS*UNLOAD_RADIUS) continue;
+                    if(!chunkInRange(_ccx,_ccz)) continue;
+                    if(loadedChunks.has(chunkKeyOf(_ccx,_ccz))) continue;
+                    loadChunk(_ccx,_ccz);
+                }
+            }
+        }
+        updateChunkStreaming._lx=_ppx; updateChunkStreaming._lz=_ppz; updateChunkStreaming._lt=_now;
+    }catch(e){}
 }
 
 /* =========================================================
@@ -5018,13 +5385,14 @@ function updateDestructibles(dt){
             const _px=(d.mesh?d.mesh.position.x:d.x), _pz=(d.mesh?d.mesh.position.z:d.z);
             const dx=playerCar.position.x-_px, dz=playerCar.position.z-_pz;
             const dist=Math.sqrt(dx*dx+dz*dz);
-            if(dist<(d.kind==='tree'?0.35:0.3)+1.0){ // v28: бьём по стволу, а не по кроне
+            if(Math.abs(playerCar.position.y-(typeof d.y==='number'?d.y:playerCar.position.y))>6) continue; // v102: с воздуха не задевает
+            if(dist<(d.kind==='tree'?0.35:(d.kind==='stop'?1.6:0.3))+1.0){ // v28, v102: остановки бьём по стволу, а не по кроне
                 d.state='falling'; d.timer=0;
                 const awayX=-dx, awayZ=-dz;
                 const len=Math.sqrt(awayX*awayX+awayZ*awayZ)||1;
                 d.fallAxis.set(awayZ/len,0,-awayX/len);
                 if(lowSpeed()){ const _pl=Math.hypot(dx,dz)||1; shovePlayer(playerCar.position.x+dx/_pl*0.6,playerCar.position.z+dz/_pl*0.6); playerSpeed*=0.95; }
-                else { playerSpeed*=0.5; score=Math.max(0,score-200); addWanted(1); audioCrash(d.kind); }
+                else { playerSpeed*=0.5; if(d.kind!=='stop'){ score=Math.max(0,score-200); addWanted(1); } audioCrash(d.kind); } // v102: остановки без звезд
             }
             continue;
         }
@@ -5164,6 +5532,12 @@ function applyDistrictSpawn(){
         if(!dn) return;
         const dd=(OSM_DATA.districts||[]).find(d=>d.name===dn||(d.name||'').replace(' район','')===dn);
         if(!dd||!dd.p||!dd.p.length) return;
+        // v101: виртуальный район — точная точка вместо рандома
+        if(dd.name==='@coord'&&typeof placePlayerAt==='function'){
+            try{
+                if(isFinite(dd.cx)&&isFinite(dd.cz)){ placePlayerAt(dd.cx,dd.cz); return; }
+            }catch(e){}
+        }
         for(const ring of dd.p){ if(inFlatPoly(initPlayerX,initPlayerZ,ring)) return; }
         for(let k=0;k<400;k++){
             const st=MAIN_STREETS[Math.floor(Math.random()*MAIN_STREETS.length)];
@@ -5471,16 +5845,20 @@ function updatePoliceTerrain(p, dt){
     const sd=1.48, angle=car.rotation.y;
     const frontX=car.position.x+Math.sin(angle)*sd, frontZ=car.position.z+Math.cos(angle)*sd;
     const backX=car.position.x-Math.sin(angle)*sd, backZ=car.position.z-Math.cos(angle)*sd;
-    const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
-    const slope=Math.atan2(frontY-backY, sd*2);
-    car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, slope, Math.min(1,8*dt));
-    const sideD=1.21;
-    const leftX=car.position.x+Math.cos(angle)*sideD, leftZ=car.position.z-Math.sin(angle)*sideD;
-    const rightX=car.position.x-Math.cos(angle)*sideD, rightZ=car.position.z+Math.sin(angle)*sideD;
-    const leftY=computeDrivingY(leftX,leftZ,angle), rightY=computeDrivingY(rightX,rightZ,angle);
-    const sideSlope=onBridgeDeck(car.position.x,car.position.z,car.position.y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(leftY-rightY, sideD*2)));
-    car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, sideSlope, Math.min(1,8*dt));
     const targetY = computeDrivingY(car.position.x, car.position.z, angle, car.position.y);
+    // v85: наклон по порогу
+    if(!p._tc||Math.hypot(car.position.x-p._tc.x,car.position.z-p._tc.z)>1.5||(frameNo-p._tc.n)>30){
+        const frontY=computeDrivingY(frontX,frontZ,angle), backY=computeDrivingY(backX,backZ,angle);
+        p._tcSlope=Math.atan2(frontY-backY, sd*2);
+        const sideD=1.21;
+        const leftX=car.position.x+Math.cos(angle)*sideD, leftZ=car.position.z-Math.sin(angle)*sideD;
+        const rightX=car.position.x-Math.cos(angle)*sideD, rightZ=car.position.z+Math.sin(angle)*sideD;
+        const leftY=computeDrivingY(leftX,leftZ,angle), rightY=computeDrivingY(rightX,rightZ,angle);
+        p._tcSide=onBridgeDeck(car.position.x,car.position.z,car.position.y)?0:Math.max(-0.25,Math.min(0.25,Math.atan2(leftY-rightY, sideD*2)));
+        p._tc={x:car.position.x,z:car.position.z,n:frameNo};
+    }
+    car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, p._tcSlope||0, Math.min(1,8*dt));
+    car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, p._tcSide||0, Math.min(1,8*dt));
     car.position.y = THREE.MathUtils.lerp(car.position.y, targetY, Math.min(1,12*dt));
 }
 
@@ -6065,7 +6443,8 @@ function orientedHit(px,pz,fx,fz,ox,oz,ofx,ofz,hl1,hw1,hl2,hw2,m){
 }
 // v58: тихий ход <30 км/ч — контакты мягкие: без аварий, звезд, падений
 function lowSpeed(){ try{ return Math.abs(typeof playerSpeed!=='undefined'?playerSpeed:0)*3.6<30; }catch(e){ return false; } }
-function __railBlock(){ // v26: боты объезжают стоячего
+function __railBlock(){ // v26
+    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'){ try{ if(playerCar.position.y>getRoadY(playerCar.position.x,playerCar.position.z)+3) return; }catch(e){} } // v102: вертолет выше — мимо поездов: боты объезжают стоячего
     if(typeof railVehicles!=='undefined') for(const rv of railVehicles){
         const _us2=rv.units;
         for(let _ui2=0;_ui2<_us2.length;_ui2++){
@@ -6327,6 +6706,8 @@ function shovePlayer(nx,nz){
     if(!circleHitsBuilding({x:hx,z:hz},1.0)){ playerCar.position.x=hx; playerCar.position.z=hz; }
 }
 function updatePlayer(dt){
+    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'){ updateHeli(dt); return; } // v102: полет
+    try{ if(window.__spawnXY&&!window.__spawnDone&&typeof applyCoordSpawn==='function'&&typeof playerCar!=='undefined'&&playerCar){ window.__spawnDone=true; applyCoordSpawn(); } }catch(e){} // v95
     const forward = keys.w||keys.W||keys.KeyW||keys.ArrowUp||joystickState.y<-0.2;
     const reverse = keys.s||keys.S||keys.KeyS||keys.ArrowDown||joystickState.y>0.2;
     const keyboardSteer = (keys.a||keys.A||keys.KeyA||keys.ArrowLeft?1:0) - (keys.d||keys.D||keys.KeyD||keys.ArrowRight?1:0);
@@ -6757,6 +7138,7 @@ function restartGame(){
     }
 
     gameEnded=false; paused=false;
+    try{ if(window.__spawnXY&&typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} // v97
     document.getElementById('message').style.display='none';
     document.getElementById('pause').textContent='⚙';
 
@@ -6852,6 +7234,7 @@ function animate(now){
         try{statTick(dt);}catch(e){}
         try{saveTick(dt);}catch(e){}
         updateChunkStreaming(dt, false);
+        try{ processBuildJobs(6); }catch(e){} // v87: здания без фризов
         updateTraffic(dt);
         updatePolice(dt);
         updateCheckpoint();
@@ -6879,6 +7262,207 @@ function animate(now){
         if(fpsSmoothed<30&&curPR>1){ renderer.setPixelRatio(1); }
         else if(fpsSmoothed>55){ const cap=Math.min(devicePixelRatio,(typeof QCAP!=='undefined'?QCAP:1.5)); if(curPR<cap) renderer.setPixelRatio(cap); }
     }
+// v96: видимые ошибки сплэша + тройной путь координат + перехват кликов по любому #startBtn
+// v97: чтение всех дублей полей + журнал следа
+function readSpawnInputs(){
+    const xs=[], ys=[];
+    try{
+        const qx=document.querySelectorAll('#spawnX'), qy=document.querySelectorAll('#spawnY');
+        for(let i=0;i<qx.length;i++) xs.push(qx[i]);
+        for(let i=0;i<qy.length;i++) ys.push(qy[i]);
+    }catch(e){}
+    const val=(arr)=>{
+        let fallback='';
+        for(const el of arr){
+            let v='';
+            try{ v=String(el.value).trim(); }catch(e){}
+            if(!v) continue;
+            if(!fallback) fallback=v;
+            try{ if(el.offsetParent!==null) return v; }catch(e){}
+        }
+        return fallback;
+    };
+    return [val(xs),val(ys)];
+}
+function slog(m){
+    try{
+        window.__spawnLog=window.__spawnLog||[];
+        window.__spawnLog.push(m);
+        if(window.__spawnLog.length>30) window.__spawnLog.shift();
+    }catch(e){}
+}
+function coordBorder(bad){
+    try{ document.querySelectorAll('#spawnX,#spawnY').forEach(function(el){ el.style.borderColor=bad?'#ff2222':'#555'; }); }catch(e){}
+}
+// v101: виртуальный район координат — едет по проверенной механике районов
+const VDIST_HALF=250;
+function ensureVirtualDistrict(cx,cz){
+    try{
+        if(typeof OSM_DATA==='undefined'||!OSM_DATA.districts) return null;
+        let vd=null;
+        for(const d of OSM_DATA.districts){ if(d.name==='@coord'){ vd=d; break; } }
+        if(!vd){ vd={name:'@coord',cx:0,cz:0,p:[]}; OSM_DATA.districts.push(vd); }
+        vd.cx=cx; vd.cz=cz;
+        vd.p=[[cx-VDIST_HALF,cz-VDIST_HALF,cx+VDIST_HALF,cz-VDIST_HALF,cx+VDIST_HALF,cz+VDIST_HALF,cx-VDIST_HALF,cz+VDIST_HALF]];
+        return vd;
+    }catch(e){ return null; }
+}
+function activateVirtual(sx,sy){
+    try{
+        ensureVirtualDistrict(sx,sy);
+        try{ localStorage.setItem('cc_district','@coord'); }catch(e){}
+        try{ document.querySelectorAll('#distmap .dist.sel').forEach(function(x){ x.classList.remove('sel'); }); }catch(e){}
+        try{
+            const nm=document.getElementById('distName');
+            if(nm){
+                let s='X:'+Math.round(sx)+' Y:'+Math.round(sy);
+                try{
+                    const _T=(typeof window!=='undefined'&&window&&typeof window.__t==='function')?window.__t:function(k){ return k; };
+                    s=_T('distStart')+' - X:'+Math.round(sx)+' Y:'+Math.round(sy);
+                }catch(e2){}
+                nm.textContent=s;
+            }
+        }catch(e){}
+        try{ const cr=document.getElementById('coordRow'); if(cr){ cr.style.borderColor='#ffd34d'; cr.style.boxShadow='0 0 10px #ff8800'; } }catch(e){}
+    }catch(e){}
+}
+function deactivateVirtualCard(){
+    try{ const cr=document.getElementById('coordRow'); if(cr){ cr.style.borderColor='#444'; cr.style.boxShadow='none'; } }catch(e){}
+}
+function coordMsg(t,ok){
+    try{
+        const e=document.getElementById('coordErr');
+        if(e){ e.textContent=t||''; e.style.color=ok?'#39ff6a':'#ff5b5b'; }
+    }catch(_){}
+    try{ if(t) showToast(t,ok?'good':'bad'); }catch(_){}
+}
+document.addEventListener('click',function(e){
+    try{
+        const t=e.target;
+        const b=(t&&t.closest)?t.closest('#startBtn'):null;
+        if(!b) return;
+        if(typeof window.__coordOk==='function'&&!window.__coordOk()){ e.preventDefault(); e.stopImmediatePropagation(); }
+    }catch(_){}
+},true);
+// v98: отчет о прошлом спавне + предзаполнение полей (самодиагностика)
+function renderSpawnReport(){
+    try{
+        const s=JSON.parse(localStorage.getItem('cc_spawn_report')||'null');
+        if(!s) return;
+        const e=document.getElementById('coordErr');
+        if(e){ e.style.color='#39ff6a'; e.textContent='Был старт: просили '+s.asked+' → поставили '+s.placed+' ('+s.src+')'; }
+    }catch(_){}
+}
+function prefillSpawn(){
+    try{
+        const s=JSON.parse(localStorage.getItem('cc_spawn')||'null');
+        if(!s) return;
+        const ex=document.getElementById('spawnX'), ey=document.getElementById('spawnY');
+        if(ex&&!String(ex.value).trim()) ex.value=s.x;
+        if(ey&&!String(ey.value).trim()) ey.value=s.z;
+    }catch(_){}
+}
+try{ prefillSpawn(); renderSpawnReport(); }catch(_){}
+// v94: проверка полей X/Y при нажатии старт; координаты запоминаются сразу
+window.__spawnXY=null;
+window.__coordOk=function(){
+    try{
+        const ex=document.getElementById('spawnX'), ey=document.getElementById('spawnY');
+        let vx='', vy='';
+        try{ const rr=readSpawnInputs(); vx=rr[0]; vy=rr[1]; }catch(e){}
+        if(!vx&&!vy){
+            try{
+                const ex=document.getElementById('spawnX'), ey=document.getElementById('spawnY');
+                vx=ex?String(ex.value).trim():''; vy=ey?String(ey.value).trim():'';
+            }catch(e){}
+        }
+        try{ slog('click read: ['+vx+'] ['+vy+']'); }catch(e){}
+        if(!vx&&!vy){ window.__spawnXY=null; window.__spawnDone=true; try{ localStorage.removeItem('cc_spawn'); }catch(e){} try{ if(typeof window!=='undefined') window.__coordDirty=false; }catch(e){} coordMsg('',true); try{ coordBorder(false); }catch(e){} return true; }
+        const sx=parseFloat(vx.replace(',','.')), sy=parseFloat(vy.replace(',','.'));
+        let ok=isFinite(sx)&&isFinite(sy);
+        try{
+            if(ok&&(sx<DIST_MIN_X||sx>DIST_MAX_X||sy<DIST_MIN_Z||sy>DIST_MAX_Z)) ok=false;
+        }catch(e){}
+        if(!ok){ let _pb='X/Y: '; try{ if(typeof t==='function') _pb=t('coordBad'); }catch(e){} coordMsg(_pb+vx+', '+vy,false); try{ coordBorder(true); }catch(e){} try{ slog('click blocked'); }catch(e){} return false; }
+        window.__spawnXY={x:sx,z:sy}; window.__spawnDone=false; try{ activateVirtual(sx,sy); }catch(e){} try{ localStorage.setItem('cc_spawn',JSON.stringify({x:sx,z:sy})); }catch(e){} coordMsg('',true);
+        /*v100: без рефреша — старт сразу в точку*/ try{ coordBorder(false); }catch(e){}
+        return true;
+    }catch(e){ return true; }
+};
+// v93: старт по координатам X/Y со стартового экрана (для тестов точек карты)
+function applyCoordSpawn(){
+    try{
+        let sx=NaN, sy=NaN, src='none';
+        try{ if(window.__spawnXY){ sx=window.__spawnXY.x; sy=window.__spawnXY.z; src='mem'; } }catch(e){}
+        try{ if(!isFinite(sx)||!isFinite(sy)){ const s=JSON.parse(localStorage.getItem('cc_spawn')||'null'); if(s){ sx=s.x; sy=s.z; src='ls'; } } }catch(e){}
+        try{ if(!isFinite(sx)||!isFinite(sy)){ const rr=readSpawnInputs(); const a=parseFloat(String(rr[0]).replace(',','.')), b=parseFloat(String(rr[1]).replace(',','.')); if(isFinite(a)&&isFinite(b)){ sx=a; sy=b; src='dom'; } } }catch(e){}
+        try{ slog('spawn entry: '+sx+','+sy+' via '+src); }catch(e){}
+        if(!isFinite(sx)||!isFinite(sy)){
+            const ex=document.getElementById('spawnX'), ey=document.getElementById('spawnY');
+            if(!ex||!ey) return;
+            sx=parseFloat(String(ex.value).replace(',','.')); sy=parseFloat(String(ey.value).replace(',','.'));
+        }
+        if(!isFinite(sx)||!isFinite(sy)) return;
+        placePlayerAt(sx,sy); // v101: единая посадка
+    }catch(e){}
+}
+function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиции (спавн и виртуальный район)
+    try{
+        let tx=tx0, tz=tz0;
+
+        try{
+            tx=Math.max(DIST_MIN_X+5,Math.min(DIST_MAX_X-5,tx0));
+            tz=Math.max(DIST_MIN_Z+5,Math.min(DIST_MAX_Z-5,tz0));
+        }catch(e){}
+        const R=(typeof BODY_RADIUS!=='undefined'?BODY_RADIUS:1.5)+0.6;
+        const free=(x,z)=>{
+            if(circleHitsBuilding({x:x,z:z},R)) return false;
+            try{ if(bridgeHeadroom(x,z)<2.6) return false; }catch(e){}
+            try{ if(stairBlockAt(x,z)) return false; }catch(e){}
+            try{ if(onRails(x,z,1.5)) return false; }catch(e){}
+            try{ if(signNear(x,z,2.0)) return false; }catch(e){}
+            return true;
+        };
+        let fx=tx, fz=tz;
+        if(!free(tx,tz)){
+            for(let r=3;r<=60;r+=3){
+                let done=false;
+                for(let k=0;k<8;k++){
+                    const a=k/8*Math.PI*2;
+                    const cxp=tx+Math.cos(a)*r, czp=tz+Math.sin(a)*r;
+                    if(free(cxp,czp)){ fx=cxp; fz=czp; done=true; break; }
+                }
+                if(done) break;
+            }
+        }
+        playerCar.position.set(fx, getRoadY(fx,fz), fz);
+        try{ showToast('X:'+Math.round(fx)+' Y:'+Math.round(fz),'good'); }catch(e){} // v94
+        try{ window.__spawnLog=window.__spawnLog||[]; window.__spawnLog.push('spawn '+Math.round(fx)+','+Math.round(fz)); if(window.__spawnLog.length>20) window.__spawnLog.shift(); }catch(e){} // v96
+        try{ localStorage.setItem('cc_spawn_report',JSON.stringify({asked:[Math.round(sx),Math.round(sy)],placed:[Math.round(fx),Math.round(fz)],src:src})); }catch(e){} // v98
+        try{ playerCar.rotation.y=0; }catch(e){}
+        try{ if(typeof playerSpeed!=='undefined') playerSpeed=0; }catch(e){}
+        try{
+            for(const p of policeCars){
+                for(let i=0;i<24;i++){
+                    const a=Math.random()*Math.PI*2, rr=130+Math.random()*70;
+                    const qx=fx+Math.cos(a)*rr, qz=fz+Math.sin(a)*rr;
+                    if(circleHitsBuilding({x:qx,z:qz}, POLICE_RADIUS+0.6)) continue;
+                    if(bridgeHeadroom(qx,qz)<2.6) continue;
+                    if(stairBlockAt(qx,qz)) continue;
+                    if(onRails(qx,qz,1.5)) continue;
+                    if(signNear(qx,qz,2.0)) continue;
+                    p.car.position.set(qx, getRoadY(qx,qz), qz);
+                    const pr=policeProjectToRoad(qx,qz); if(pr){ p.street=pr.street; p.s=pr.s; }
+                    p.lastX=qx; p.lastZ=qz; p.speed=0; p.stuckT=0;
+                    break;
+                }
+            }
+        }catch(e){}
+        try{ if(typeof updateChunkStreaming==='function') updateChunkStreaming(0,true); }catch(e){}
+    
+        return [fx,fz];
+    }catch(e){ return null; }
+}
     renderer.render(scene,camera);
 }
 window.__startGame=function(){
@@ -6911,6 +7495,7 @@ window.__startGame=function(){
         }
     }catch(e){}
     try{ if(typeof gameEnded!=='undefined'&&gameEnded&&typeof restartGame==='function') restartGame(); }catch(e){}
+    try{ if(typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} // v93
     if(!window.__animOn){ window.__animOn=true; requestAnimationFrame(animate); }
 };
 const SKIN_HEX={blue:0x1976d2,red:0xc02828,gold:0xd4af37,black:0x141416,chrome:0xc9ccd2};
@@ -7047,7 +7632,7 @@ function renderGarage(){
     lb2.textContent=t('model')+':';
     gr.appendChild(lb2);
     const mc=document.createElement('div');
-    const models=['old'].concat(Object.keys(MODELS.cars));
+    const models=['old'].concat(Object.keys(MODELS.cars).filter(n=>n!=='heliLow')); // v102: вертолет в ангаре
     for(const mn of models){
         const b=document.createElement('button');
         b.style.cssText='margin:0 4px 6px 0;padding:4px;border-radius:8px;border:2px solid '+(SAVE.inv.curCar===mn?'#ffd34d':'#555')+';background:#1d232a;color:#f2f2f2;cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;';
@@ -7066,6 +7651,7 @@ function renderGarage(){
 function b64F32(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Float32Array(u.buffer); }
 function b64U32(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Uint32Array(u.buffer); }
 /*@XINLINE:models_trains*/
+/*@XINLINE:models_cars_heli*/
 const MODEL_FLIP={};
 const carGeoCache={};
 function carGeos(name){
@@ -7096,6 +7682,7 @@ function isBodyMesh(o){ return o.isMesh&&(o.geometry===carBodyGeo||o.geometry===
 function swapCarVisual(group,useDetail,modelName,paintHex){
     try{
         for(const ch of [...group.children]){ if(isBodyMesh(ch)) group.remove(ch); }
+        if(modelName==='heli'&&!useDetail&&MODELS.cars.heliLow) modelName='heliLow'; // v102: упрощенный вертолет
         if(useDetail&&modelName&&modelName!=='old'&&MODELS.cars[modelName]){
             for(const m of buildDetailCarMeshes(modelName,paintHex)) group.add(m);
         }else{
@@ -7119,7 +7706,7 @@ function applyCarDetail(){
         try{rebuildPlayerMesh();}catch(e){}
         for(const p2 of policeCars){ if(!p2||!p2.car) continue;
             for(const ch of p2.car.children){ if(ch.type==='Group') ch.scale.setScalar(detailedModels?0.45:0.671); } }
-        const models=Object.keys(MODELS.cars).filter(n=>n!=='police');
+        const models=Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow') // v102;
         for(const p of policeCars){
             if(!p||!p.car) continue;
             let hex=0xc62828;
@@ -7207,7 +7794,7 @@ window.__startGame=function(){ try{audioInit();}catch(e){}
         const de=document.documentElement;
         if(de.requestFullscreen&&!document.fullscreenElement){ const r=de.requestFullscreen(); if(r&&r.catch)r.catch(()=>{}); }
         if(screen.orientation&&screen.orientation.lock){ try{ const lr=screen.orientation.lock('landscape'); if(lr&&lr.catch)lr.catch(()=>{}); }catch(e){} }
-    }catch(e){} try{hideSettings();}catch(e){} try{window.__hit10=false; stopCountdown();}catch(e){} try{statDistrict();}catch(e){} _sg0(); paused=false; try{writeSave();}catch(e){} };
+    }catch(e){} try{hideSettings();}catch(e){} try{window.__hit10=false; stopCountdown();}catch(e){} try{statDistrict();}catch(e){} _sg0(); try{ if(typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} paused=false; try{ setTimeout(function(){ try{ if(window.__spawnXY&&typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} },600); }catch(e){} /*v100*/ try{writeSave();}catch(e){} }; /*v94*/
 
 // ================= stats & achievements =================
 function statTick(dt){
@@ -7380,17 +7967,17 @@ let QCAP=1.5;
 
 // ================= LANG =================
 const LANG={
-uk:{settings:'Налаштування',music:'Музика',sfx:'Звуки',quality:'Якість графіки',qLow:'Низька',qMed:'Середня',qHigh:'Висока',qUltra:'Ультра',camera:'Камера',chase:'Ззаду',cockpit:'Від водія',lang:'Мова гри',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активувати',badCode:'Невірний код',garage:'Гараж',model:'Модель',color:'Колір',resume:'До гри',exit:'Вийти',export:'Зберегти',import:'Завантажити',achT:'Досягнення',speed:'Швидкість',kmh:'км/год',score:'Очки',cp:'Чекпоінт',lap:'Коло',police:'Поліція',m:' м',here:'ви тут',scoreIs:'Рахунок:',gameover:'Гру закінчено',license:'Позбавлення прав водія',retry:'Ще раз',loading:'Завантаження…',ready:'Готово! Можна грати',play:'Грати',distStart:'Район старту',allCity:'Вся Одеса',starPlus:'Увага! +1 зірка розшуку.',starMinus:'-1 зірка розшуку.',help:'W/S — газ/гальма, A/D — кермо.<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.',tagline:'погоня • розшук • чекпоїнти',fsHint:'Натисни ESC, щоб вийти з повноекранного режиму',bonus500:'Бонус +500 за серію!',newSkin:'Нова машинка: ',achUnlock:'Досягнення: ',skin_blue:'Синя',skin_red:'Червона',skin_gold:'Золота',skin_black:'Чорна',skin_chrome:'Хром'},
-en:{settings:'Settings',music:'Music',sfx:'Sounds',quality:'Graphics',qLow:'Low',qMed:'Medium',qHigh:'High',qUltra:'Ultra',camera:'Camera',chase:'Chase',cockpit:'Driver',lang:'Language',bonus:'Bonus code',bonusPh:'Enter code…',redeem:'Redeem',badCode:'Wrong code',garage:'Garage',model:'Model',color:'Color',resume:'Resume',exit:'Exit',export:'Save',import:'Load',achT:'Achievements',speed:'Speed',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Lap',police:'Police',m:' m',here:'here',scoreIs:'Score:',gameover:'Game over',license:'License revoked',retry:'Retry',loading:'Loading…',ready:'Ready! Go play',play:'Play',distStart:'Start district',allCity:'Whole Odesa',starPlus:'Wanted! +1 star.',starMinus:'-1 wanted star.',help:'W/S — gas/brake, A/D — steering.<br>Collect checkpoints. Don\u2019t catch stars. Escape police.',tagline:'chase • wanted • checkpoints',fsHint:'Press ESC to exit fullscreen',bonus500:'Streak bonus +500!',newSkin:'New car: ',achUnlock:'Achievement: ',skin_blue:'Blue',skin_red:'Red',skin_gold:'Gold',skin_black:'Black',skin_chrome:'Chrome'},
-ru:{settings:'Настройки',music:'Музыка',sfx:'Звуки',quality:'Графика',qLow:'Низкая',qMed:'Средняя',qHigh:'Высокая',qUltra:'Ультра',camera:'Камера',chase:'Сзади',cockpit:'От водителя',lang:'Язык игры',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активировать',badCode:'Неверный код',garage:'Гараж',model:'Модель',color:'Цвет',resume:'В игру',exit:'Выйти',export:'Сохранить',import:'Загрузить',achT:'Достижения',speed:'Скорость',kmh:'км/ч',score:'Очки',cp:'Чекпоинт',lap:'Круг',police:'Полиция',m:' м',here:'вы тут',scoreIs:'Счёт:',gameover:'Игра окончена',license:'Лишение прав',retry:'Ещё раз',loading:'Загрузка…',ready:'Готово! Можно играть',play:'Играть',distStart:'Район старта',allCity:'Вся Одесса',starPlus:'Внимание! +1 звезда розыска.',starMinus:'-1 звезда розыска.',help:'W/S — газ/тормоз, A/D — руль.<br>Собирай чекпоинты. Не лови звёзд. Уходи от полиции.',tagline:'погоня • розыск • чекпоинты',fsHint:'Нажми ESC, чтобы выйти из полноэкранного режима',bonus500:'Бонус +500 за серию!',newSkin:'Новая машинка: ',achUnlock:'Достижение: ',skin_blue:'Синяя',skin_red:'Красная',skin_gold:'Золотая',skin_black:'Чёрная',skin_chrome:'Хром',},
-fr:{settings:'Paramètres',music:'Musique',sfx:'Interface',siren:'Sirène',engine:'Moteur',crash:'Collisions',quality:'Graphismes',qLow:'Basse',qMed:'Moyenne',qHigh:'Haute',qUltra:'Ultra',camera:'Caméra',chase:'Arrière',cockpit:'Conducteur',lang:'Langue',bonus:'Code bonus',bonusPh:'Code…',redeem:'Valider',badCode:'Code invalide',garage:'Garage',model:'Modèle',color:'Couleur',resume:'Reprendre',exit:'Quitter',export:'Enregistrer',import:'Charger',achT:'Exploits',speed:'Vitesse',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Tour',police:'Police',m:' m',here:'ici',scoreIs:'Score :',gameover:'Partie terminée',retry:'Rejouer',loading:'Chargement…',ready:'Prêt ! Jouez',play:'Jouer',distStart:'District de départ',allCity:'Tout Odessa',starPlus:'Recherché ! +1 étoile.',starMinus:'-1 étoile.',help:'W/S — gaz/frein, A/D — direction.<br>Ramasse les checkpoints. Ne prends pas d\u2019étoiles. Échappe à la police.',tagline:'poursuite • recherche • checkpoints',fsHint:'ESC pour quitter le plein écran',bonus500:'Bonus série +500 !',newSkin:'Nouvelle voiture : ',achUnlock:'Exploit : ',license:'Permis retiré',skin_blue:'Bleue',skin_red:'Rouge',skin_gold:'Dorée',skin_black:'Noire',skin_chrome:'Chrome'},
-de:{settings:'Einstellungen',music:'Musik',sfx:'Interface',siren:'Sirene',engine:'Motor',crash:'Kollisionen',quality:'Grafik',qLow:'Niedrig',qMed:'Mittel',qHigh:'Hoch',qUltra:'Ultra',camera:'Kamera',chase:'Hinten',cockpit:'Fahrer',lang:'Sprache',bonus:'Bonuscode',bonusPh:'Code…',redeem:'Einlösen',badCode:'Falscher Code',garage:'Garage',model:'Modell',color:'Farbe',resume:'Weiter',exit:'Beenden',export:'Speichern',import:'Laden',achT:'Erfolge',speed:'Tempo',kmh:'km/h',score:'Punkte',cp:'Checkpoint',lap:'Runde',police:'Polizei',m:' m',here:'hier',scoreIs:'Punkte:',gameover:'Spiel vorbei',retry:'Nochmal',loading:'Laden…',ready:'Fertig! Los',play:'Spielen',distStart:'Startbezirk',allCity:'Ganz Odessa',starPlus:'Gesucht! +1 Stern.',starMinus:'-1 Stern.',help:'W/S — Gas/Bremse, A/D — Lenkung.<br>Sammle Checkpoints. Fange keine Sterne. Flüchte vor der Polizei.',tagline:'Verfolgung • Fahndung • Checkpoints',fsHint:'ESC für Vollbild beenden',bonus500:'Serienbonus +500!',newSkin:'Neues Auto: ',achUnlock:'Erfolg: ',license:'Führerschein weg',skin_blue:'Blau',skin_red:'Rot',skin_gold:'Gold',skin_black:'Schwarz',skin_chrome:'Chrom'},
-es:{settings:'Ajustes',music:'Música',sfx:'Interfaz',siren:'Sirena',engine:'Motor',crash:'Choques',quality:'Gráficos',qLow:'Baja',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Cámara',chase:'Trasera',cockpit:'Conductor',lang:'Idioma',bonus:'Código',bonusPh:'Código…',redeem:'Canjear',badCode:'Código inválido',garage:'Garaje',model:'Modelo',color:'Color',resume:'Seguir',exit:'Salir',export:'Guardar',import:'Cargar',achT:'Logros',speed:'Velocidad',kmh:'km/h',score:'Puntos',cp:'Control',lap:'Vuelta',police:'Policía',m:' m',here:'aquí',scoreIs:'Puntos:',gameover:'Fin del juego',retry:'Otra vez',loading:'Cargando…',ready:'¡Listo! Juega',play:'Jugar',distStart:'Distrito inicial',allCity:'Toda Odesa',starPlus:'¡Buscado! +1 estrella.',starMinus:'-1 estrella.',help:'W/S — gas/freno, A/D — dirección.<br>Recoge checkpoints. No atrapes estrellas. Escapa de la policía.',tagline:'persecución • búsqueda • controles',fsHint:'ESC para salir de pantalla completa',bonus500:'¡Bonus +500!',newSkin:'Coche nuevo: ',achUnlock:'Logro: ',license:'Sin carnet',skin_blue:'Azul',skin_red:'Rojo',skin_gold:'Dorado',skin_black:'Negro',skin_chrome:'Cromo'},
-it:{settings:'Impostazioni',music:'Musica',sfx:'Interfaccia',siren:'Sirena',engine:'Motore',crash:'Urti',quality:'Grafica',qLow:'Bassa',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Telecamera',chase:'Posteriore',cockpit:'Guidatore',lang:'Lingua',bonus:'Codice',bonusPh:'Codice…',redeem:'Riscatta',badCode:'Codice errato',garage:'Garage',model:'Modello',color:'Colore',resume:'Riprendi',exit:'Esci',export:'Salva',import:'Carica',achT:'Obiettivi',speed:'Velocità',kmh:'km/h',score:'Punti',cp:'Checkpoint',lap:'Giro',police:'Polizia',m:' m',here:'qui',scoreIs:'Punti:',gameover:'Fine gioco',retry:'Riprova',loading:'Caricamento…',ready:'Pronto! Gioca',play:'Gioca',distStart:'Quartiere iniziale',allCity:'Tutta Odessa',starPlus:'Ricercato! +1 stella.',starMinus:'-1 stella.',help:'W/S — gas/freno, A/D — sterzo.<br>Raccogli i checkpoint. Non prendere stelle. Scappa dalla polizia.',tagline:'inseguimento • ricerca • checkpoint',fsHint:'ESC per uscire a tutto schermo',bonus500:'Bonus +500!',newSkin:'Nuova auto: ',achUnlock:'Obiettivo: ',license:'Patente ritirata',skin_blue:'Blu',skin_red:'Rossa',skin_gold:'Dorata',skin_black:'Nera',skin_chrome:'Cromo'},
-zh:{settings:'设置',music:'音乐',sfx:'界面',siren:'警笛',engine:'引擎',crash:'碰撞',quality:'画质',qLow:'低',qMed:'中',qHigh:'高',qUltra:'超高',camera:'相机',chase:'车尾',cockpit:'驾驶位',lang:'语言',bonus:'礼包码',bonusPh:'输入代码…',redeem:'兑换',badCode:'代码错误',garage:'车库',model:'车型',color:'颜色',resume:'继续',exit:'退出',export:'保存',import:'读档',achT:'成就',speed:'速度',kmh:'公里/小时',score:'分数',cp:'检查点',lap:'圈',police:'警察',m:' 米',here:'这里',scoreIs:'分数：',gameover:'游戏结束',retry:'重来',loading:'加载中…',ready:'就绪！开始',play:'开始游戏',distStart:'起始区域',allCity:'整个敖德萨',starPlus:'通缉！+1 星。',starMinus:'-1 星。',help:'W/S — 油门/刹车，A/D — 方向。<br>收集检查点。别碰星星。躲避警察。',tagline:'追逐 • 通缉 • 检查点',fsHint:'按 ESC 退出全屏',bonus500:'连击奖励 +500！',newSkin:'新车：',achUnlock:'成就：',license:'吊销驾照',skin_blue:'蓝色',skin_red:'红色',skin_gold:'金色',skin_black:'黑色',skin_chrome:'铬色'},
-ja:{settings:'設定',music:'音楽',sfx:'UI',siren:'サイレン',engine:'エンジン',crash:'衝突',quality:'画質',qLow:'低',qMed:'中',qHigh:'高',qUltra:'最高',camera:'カメラ',chase:'後方',cockpit:'運転席',lang:'言語',bonus:'ボーナスコード',bonusPh:'コード…',redeem:'交換',badCode:'コード無効',garage:'ガレージ',model:'車種',color:'カラー',resume:'続ける',exit:'終了',export:'保存',import:'読込',achT:'実績',speed:'速度',kmh:'km/h',score:'スコア',cp:'チェックポイント',lap:'ラップ',police:'警察',m:' m',here:'ここ',scoreIs:'スコア：',gameover:'ゲームオーバー',retry:'リトライ',loading:'読込中…',ready:'準備OK！',play:'プレイ',distStart:'開始地区',allCity:'オデーサ全域',starPlus:'指名手配！+1。',starMinus:'-1。',help:'W/S — アクセル/ブレーキ、A/D — ハンドル。<br>チェックポイントを集めて、星を取らずに警察から逃げよう。',tagline:'追跡 • 指名手配 • チェックポイント',fsHint:'ESCで全画面終了',bonus500:'連続ボーナス+500！',newSkin:'新車：',achUnlock:'実績：',license:'免停',skin_blue:'青',skin_red:'赤',skin_gold:'金',skin_black:'黒',skin_chrome:'クローム'},
-ar:{settings:'الإعدادات',music:'الموسيقى',sfx:'الواجهة',siren:'صفارة',engine:'محرك',crash:'اصطدامات',quality:'جرافيك',qLow:'منخفضة',qMed:'متوسطة',qHigh:'عالية',qUltra:'فائقة',camera:'كاميرا',chase:'خلفية',cockpit:'سائق',lang:'اللغة',bonus:'كود',bonusPh:'أدخل الكود…',redeem:'تفعيل',badCode:'كود خاطئ',garage:'مرآب',model:'موديل',color:'لون',resume:'استئناف',exit:'خروج',export:'حفظ',import:'تحميل',achT:'إنجازات',speed:'سرعة',kmh:'كم/س',score:'نقاط',cp:'نقطة تفتيش',lap:'لفة',police:'شرطة',m:' م',here:'هنا',scoreIs:'النقاط:',gameover:'انتهت اللعبة',retry:'إعادة',loading:'جارٍ التحميل…',ready:'جاهز! العب',play:'العب',distStart:'منطقة البداية',allCity:'أوديسا كلها',starPlus:'مطلوب! +1 نجمة.',starMinus:'-1 نجمة.',help:'W/S — وقود/فرامل، A/D — توجيه.<br>اجمع نقاط التفتيش. لا تلتقط النجوم. اهرب من الشرطة.',tagline:'مطاردة • مطلوب • نقاط تفتيش',fsHint:'ESC للخروج من ملء الشاشة',bonus500:'مكافأة +500!',newSkin:'سيارة جديدة: ',achUnlock:'إنجاز: ',license:'سحب الرخصة',skin_blue:'أزرق',skin_red:'أحمر',skin_gold:'ذهبي',skin_black:'أسود',skin_chrome:'كروم'},
-hi:{settings:'सेटिंग्स',music:'संगीत',sfx:'इंटरफ़ेस',siren:'सायरन',engine:'इंजन',crash:'टक्कर',quality:'ग्राफ़िक्स',qLow:'निम्न',qMed:'मध्यम',qHigh:'उच्च',qUltra:'अल्ट्रा',camera:'कैमरा',chase:'पीछे',cockpit:'ड्राइवर',lang:'भाषा',bonus:'बोनस कोड',bonusPh:'कोड…',redeem:'रिडीम',badCode:'गलत कोड',garage:'गैराज',model:'मॉडल',color:'रंग',resume:'जारी रखें',exit:'बाहर निकलें',export:'सहेजें',import:'लोड',achT:'उपलब्धियां',speed:'गति',kmh:'किमी/घं',score:'स्कोर',cp:'चेकपॉइंट',lap:'लैप',police:'पुलिस',m:' मी',here:'यहाँ',scoreIs:'स्कोर:',gameover:'खेल खत्म',retry:'दोबारा',loading:'लोड हो रहा…',ready:'तैयार! खेलें',play:'खेलें',distStart:'शुरुआती जिला',allCity:'पूरा ओडेसा',starPlus:'वांछित! +1 स्टार.',starMinus:'-1 स्टार.',help:'W/S — गैस/ब्रेक, A/D — स्टीयरिंग।<br>चेकपॉइंट लें। स्टार न लें। पुलिस से बचें।',tagline:'पीछा • वांछित • चेकपॉइंट',fsHint:'फ़ुलस्क्रीन से ESC दबाकर निकलें',bonus500:'बोनस +500!',newSkin:'नई गाड़ी: ',achUnlock:'उपलब्धि: ',license:'लाइसेंस रद्द',skin_blue:'नीली',skin_red:'लाल',skin_gold:'सुनहरी',skin_black:'काली',skin_chrome:'क्रोम',},
+uk:{settings:'Налаштування',music:'Музика',sfx:'Звуки',quality:'Якість графіки',qLow:'Низька',qMed:'Середня',qHigh:'Висока',qUltra:'Ультра',camera:'Камера',chase:'Ззаду',cockpit:'Від водія',lang:'Мова гри',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активувати',badCode:'Невірний код',coordBad:'Координати поза картою: ',garage:'Гараж',model:'Модель',color:'Колір',resume:'До гри',exit:'Вийти',export:'Зберегти',import:'Завантажити',achT:'Досягнення',speed:'Швидкість',kmh:'км/год',score:'Очки',cp:'Чекпоінт',lap:'Коло',police:'Поліція',m:' м',here:'ви тут',scoreIs:'Рахунок:',gameover:'Гру закінчено',license:'Позбавлення прав водія',retry:'Ще раз',loading:'Завантаження…',ready:'Готово! Можна грати',play:'Грати',distStart:'Район старту',allCity:'Вся Одеса',starPlus:'Увага! +1 зірка розшуку.',starMinus:'-1 зірка розшуку.',help:'W/S — газ/гальма, A/D — кермо.<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.',tagline:'погоня • розшук • чекпоїнти',fsHint:'Натисни ESC, щоб вийти з повноекранного режиму',bonus500:'Бонус +500 за серію!',newSkin:'Нова машинка: ',achUnlock:'Досягнення: ',skin_blue:'Синя',skin_red:'Червона',skin_gold:'Золота',skin_black:'Чорна',skin_chrome:'Хром'},
+en:{settings:'Settings',music:'Music',sfx:'Sounds',quality:'Graphics',qLow:'Low',qMed:'Medium',qHigh:'High',qUltra:'Ultra',camera:'Camera',chase:'Chase',cockpit:'Driver',lang:'Language',bonus:'Bonus code',bonusPh:'Enter code…',redeem:'Redeem',badCode:'Wrong code',coordBad:'Coords out of map: ',garage:'Garage',model:'Model',color:'Color',resume:'Resume',exit:'Exit',export:'Save',import:'Load',achT:'Achievements',speed:'Speed',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Lap',police:'Police',m:' m',here:'here',scoreIs:'Score:',gameover:'Game over',license:'License revoked',retry:'Retry',loading:'Loading…',ready:'Ready! Go play',play:'Play',distStart:'Start district',allCity:'Whole Odesa',starPlus:'Wanted! +1 star.',starMinus:'-1 wanted star.',help:'W/S — gas/brake, A/D — steering.<br>Collect checkpoints. Don\u2019t catch stars. Escape police.',tagline:'chase • wanted • checkpoints',fsHint:'Press ESC to exit fullscreen',bonus500:'Streak bonus +500!',newSkin:'New car: ',achUnlock:'Achievement: ',skin_blue:'Blue',skin_red:'Red',skin_gold:'Gold',skin_black:'Black',skin_chrome:'Chrome'},
+ru:{settings:'Настройки',music:'Музыка',sfx:'Звуки',quality:'Графика',qLow:'Низкая',qMed:'Средняя',qHigh:'Высокая',qUltra:'Ультра',camera:'Камера',chase:'Сзади',cockpit:'От водителя',lang:'Язык игры',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активировать',badCode:'Неверный код',coordBad:'Координаты вне карты: ',garage:'Гараж',model:'Модель',color:'Цвет',resume:'В игру',exit:'Выйти',export:'Сохранить',import:'Загрузить',achT:'Достижения',speed:'Скорость',kmh:'км/ч',score:'Очки',cp:'Чекпоинт',lap:'Круг',police:'Полиция',m:' м',here:'вы тут',scoreIs:'Счёт:',gameover:'Игра окончена',license:'Лишение прав',retry:'Ещё раз',loading:'Загрузка…',ready:'Готово! Можно играть',play:'Играть',distStart:'Район старта',allCity:'Вся Одесса',starPlus:'Внимание! +1 звезда розыска.',starMinus:'-1 звезда розыска.',help:'W/S — газ/тормоз, A/D — руль.<br>Собирай чекпоинты. Не лови звёзд. Уходи от полиции.',tagline:'погоня • розыск • чекпоинты',fsHint:'Нажми ESC, чтобы выйти из полноэкранного режима',bonus500:'Бонус +500 за серию!',newSkin:'Новая машинка: ',achUnlock:'Достижение: ',skin_blue:'Синяя',skin_red:'Красная',skin_gold:'Золотая',skin_black:'Чёрная',skin_chrome:'Хром',},
+fr:{settings:'Paramètres',music:'Musique',sfx:'Interface',siren:'Sirène',engine:'Moteur',crash:'Collisions',quality:'Graphismes',qLow:'Basse',qMed:'Moyenne',qHigh:'Haute',qUltra:'Ultra',camera:'Caméra',chase:'Arrière',cockpit:'Conducteur',lang:'Langue',bonus:'Code bonus',bonusPh:'Code…',redeem:'Valider',badCode:'Code invalide',coordBad:'Coordonnées hors carte : ',garage:'Garage',model:'Modèle',color:'Couleur',resume:'Reprendre',exit:'Quitter',export:'Enregistrer',import:'Charger',achT:'Exploits',speed:'Vitesse',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Tour',police:'Police',m:' m',here:'ici',scoreIs:'Score :',gameover:'Partie terminée',retry:'Rejouer',loading:'Chargement…',ready:'Prêt ! Jouez',play:'Jouer',distStart:'District de départ',allCity:'Tout Odessa',starPlus:'Recherché ! +1 étoile.',starMinus:'-1 étoile.',help:'W/S — gaz/frein, A/D — direction.<br>Ramasse les checkpoints. Ne prends pas d\u2019étoiles. Échappe à la police.',tagline:'poursuite • recherche • checkpoints',fsHint:'ESC pour quitter le plein écran',bonus500:'Bonus série +500 !',newSkin:'Nouvelle voiture : ',achUnlock:'Exploit : ',license:'Permis retiré',skin_blue:'Bleue',skin_red:'Rouge',skin_gold:'Dorée',skin_black:'Noire',skin_chrome:'Chrome'},
+de:{settings:'Einstellungen',music:'Musik',sfx:'Interface',siren:'Sirene',engine:'Motor',crash:'Kollisionen',quality:'Grafik',qLow:'Niedrig',qMed:'Mittel',qHigh:'Hoch',qUltra:'Ultra',camera:'Kamera',chase:'Hinten',cockpit:'Fahrer',lang:'Sprache',bonus:'Bonuscode',bonusPh:'Code…',redeem:'Einlösen',badCode:'Falscher Code',coordBad:'Koordinaten außerhalb der Karte: ',garage:'Garage',model:'Modell',color:'Farbe',resume:'Weiter',exit:'Beenden',export:'Speichern',import:'Laden',achT:'Erfolge',speed:'Tempo',kmh:'km/h',score:'Punkte',cp:'Checkpoint',lap:'Runde',police:'Polizei',m:' m',here:'hier',scoreIs:'Punkte:',gameover:'Spiel vorbei',retry:'Nochmal',loading:'Laden…',ready:'Fertig! Los',play:'Spielen',distStart:'Startbezirk',allCity:'Ganz Odessa',starPlus:'Gesucht! +1 Stern.',starMinus:'-1 Stern.',help:'W/S — Gas/Bremse, A/D — Lenkung.<br>Sammle Checkpoints. Fange keine Sterne. Flüchte vor der Polizei.',tagline:'Verfolgung • Fahndung • Checkpoints',fsHint:'ESC für Vollbild beenden',bonus500:'Serienbonus +500!',newSkin:'Neues Auto: ',achUnlock:'Erfolg: ',license:'Führerschein weg',skin_blue:'Blau',skin_red:'Rot',skin_gold:'Gold',skin_black:'Schwarz',skin_chrome:'Chrom'},
+es:{settings:'Ajustes',music:'Música',sfx:'Interfaz',siren:'Sirena',engine:'Motor',crash:'Choques',quality:'Gráficos',qLow:'Baja',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Cámara',chase:'Trasera',cockpit:'Conductor',lang:'Idioma',bonus:'Código',bonusPh:'Código…',redeem:'Canjear',badCode:'Código inválido',coordBad:'Coordenadas fuera del mapa: ',garage:'Garaje',model:'Modelo',color:'Color',resume:'Seguir',exit:'Salir',export:'Guardar',import:'Cargar',achT:'Logros',speed:'Velocidad',kmh:'km/h',score:'Puntos',cp:'Control',lap:'Vuelta',police:'Policía',m:' m',here:'aquí',scoreIs:'Puntos:',gameover:'Fin del juego',retry:'Otra vez',loading:'Cargando…',ready:'¡Listo! Juega',play:'Jugar',distStart:'Distrito inicial',allCity:'Toda Odesa',starPlus:'¡Buscado! +1 estrella.',starMinus:'-1 estrella.',help:'W/S — gas/freno, A/D — dirección.<br>Recoge checkpoints. No atrapes estrellas. Escapa de la policía.',tagline:'persecución • búsqueda • controles',fsHint:'ESC para salir de pantalla completa',bonus500:'¡Bonus +500!',newSkin:'Coche nuevo: ',achUnlock:'Logro: ',license:'Sin carnet',skin_blue:'Azul',skin_red:'Rojo',skin_gold:'Dorado',skin_black:'Negro',skin_chrome:'Cromo'},
+it:{settings:'Impostazioni',music:'Musica',sfx:'Interfaccia',siren:'Sirena',engine:'Motore',crash:'Urti',quality:'Grafica',qLow:'Bassa',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Telecamera',chase:'Posteriore',cockpit:'Guidatore',lang:'Lingua',bonus:'Codice',bonusPh:'Codice…',redeem:'Riscatta',badCode:'Codice errato',coordBad:'Coordinate fuori mappa: ',garage:'Garage',model:'Modello',color:'Colore',resume:'Riprendi',exit:'Esci',export:'Salva',import:'Carica',achT:'Obiettivi',speed:'Velocità',kmh:'km/h',score:'Punti',cp:'Checkpoint',lap:'Giro',police:'Polizia',m:' m',here:'qui',scoreIs:'Punti:',gameover:'Fine gioco',retry:'Riprova',loading:'Caricamento…',ready:'Pronto! Gioca',play:'Gioca',distStart:'Quartiere iniziale',allCity:'Tutta Odessa',starPlus:'Ricercato! +1 stella.',starMinus:'-1 stella.',help:'W/S — gas/freno, A/D — sterzo.<br>Raccogli i checkpoint. Non prendere stelle. Scappa dalla polizia.',tagline:'inseguimento • ricerca • checkpoint',fsHint:'ESC per uscire a tutto schermo',bonus500:'Bonus +500!',newSkin:'Nuova auto: ',achUnlock:'Obiettivo: ',license:'Patente ritirata',skin_blue:'Blu',skin_red:'Rossa',skin_gold:'Dorata',skin_black:'Nera',skin_chrome:'Cromo'},
+zh:{settings:'设置',music:'音乐',sfx:'界面',siren:'警笛',engine:'引擎',crash:'碰撞',quality:'画质',qLow:'低',qMed:'中',qHigh:'高',qUltra:'超高',camera:'相机',chase:'车尾',cockpit:'驾驶位',lang:'语言',bonus:'礼包码',bonusPh:'输入代码…',redeem:'兑换',badCode:'代码错误',coordBad:'坐标超出地图范围：',garage:'车库',model:'车型',color:'颜色',resume:'继续',exit:'退出',export:'保存',import:'读档',achT:'成就',speed:'速度',kmh:'公里/小时',score:'分数',cp:'检查点',lap:'圈',police:'警察',m:' 米',here:'这里',scoreIs:'分数：',gameover:'游戏结束',retry:'重来',loading:'加载中…',ready:'就绪！开始',play:'开始游戏',distStart:'起始区域',allCity:'整个敖德萨',starPlus:'通缉！+1 星。',starMinus:'-1 星。',help:'W/S — 油门/刹车，A/D — 方向。<br>收集检查点。别碰星星。躲避警察。',tagline:'追逐 • 通缉 • 检查点',fsHint:'按 ESC 退出全屏',bonus500:'连击奖励 +500！',newSkin:'新车：',achUnlock:'成就：',license:'吊销驾照',skin_blue:'蓝色',skin_red:'红色',skin_gold:'金色',skin_black:'黑色',skin_chrome:'铬色'},
+ja:{settings:'設定',music:'音楽',sfx:'UI',siren:'サイレン',engine:'エンジン',crash:'衝突',quality:'画質',qLow:'低',qMed:'中',qHigh:'高',qUltra:'最高',camera:'カメラ',chase:'後方',cockpit:'運転席',lang:'言語',bonus:'ボーナスコード',bonusPh:'コード…',redeem:'交換',badCode:'コード無効',coordBad:'座標がマップ範囲外です：',garage:'ガレージ',model:'車種',color:'カラー',resume:'続ける',exit:'終了',export:'保存',import:'読込',achT:'実績',speed:'速度',kmh:'km/h',score:'スコア',cp:'チェックポイント',lap:'ラップ',police:'警察',m:' m',here:'ここ',scoreIs:'スコア：',gameover:'ゲームオーバー',retry:'リトライ',loading:'読込中…',ready:'準備OK！',play:'プレイ',distStart:'開始地区',allCity:'オデーサ全域',starPlus:'指名手配！+1。',starMinus:'-1。',help:'W/S — アクセル/ブレーキ、A/D — ハンドル。<br>チェックポイントを集めて、星を取らずに警察から逃げよう。',tagline:'追跡 • 指名手配 • チェックポイント',fsHint:'ESCで全画面終了',bonus500:'連続ボーナス+500！',newSkin:'新車：',achUnlock:'実績：',license:'免停',skin_blue:'青',skin_red:'赤',skin_gold:'金',skin_black:'黒',skin_chrome:'クローム'},
+ar:{settings:'الإعدادات',music:'الموسيقى',sfx:'الواجهة',siren:'صفارة',engine:'محرك',crash:'اصطدامات',quality:'جرافيك',qLow:'منخفضة',qMed:'متوسطة',qHigh:'عالية',qUltra:'فائقة',camera:'كاميرا',chase:'خلفية',cockpit:'سائق',lang:'اللغة',bonus:'كود',bonusPh:'أدخل الكود…',redeem:'تفعيل',badCode:'كود خاطئ',coordBad:'الإحداثيات خارج الخريطة: ',garage:'مرآب',model:'موديل',color:'لون',resume:'استئناف',exit:'خروج',export:'حفظ',import:'تحميل',achT:'إنجازات',speed:'سرعة',kmh:'كم/س',score:'نقاط',cp:'نقطة تفتيش',lap:'لفة',police:'شرطة',m:' م',here:'هنا',scoreIs:'النقاط:',gameover:'انتهت اللعبة',retry:'إعادة',loading:'جارٍ التحميل…',ready:'جاهز! العب',play:'العب',distStart:'منطقة البداية',allCity:'أوديسا كلها',starPlus:'مطلوب! +1 نجمة.',starMinus:'-1 نجمة.',help:'W/S — وقود/فرامل، A/D — توجيه.<br>اجمع نقاط التفتيش. لا تلتقط النجوم. اهرب من الشرطة.',tagline:'مطاردة • مطلوب • نقاط تفتيش',fsHint:'ESC للخروج من ملء الشاشة',bonus500:'مكافأة +500!',newSkin:'سيارة جديدة: ',achUnlock:'إنجاز: ',license:'سحب الرخصة',skin_blue:'أزرق',skin_red:'أحمر',skin_gold:'ذهبي',skin_black:'أسود',skin_chrome:'كروم'},
+hi:{settings:'सेटिंग्स',music:'संगीत',sfx:'इंटरफ़ेस',siren:'सायरन',engine:'इंजन',crash:'टक्कर',quality:'ग्राफ़िक्स',qLow:'निम्न',qMed:'मध्यम',qHigh:'उच्च',qUltra:'अल्ट्रा',camera:'कैमरा',chase:'पीछे',cockpit:'ड्राइवर',lang:'भाषा',bonus:'बोनस कोड',bonusPh:'कोड…',redeem:'रिडीम',badCode:'गलत कोड',coordBad:'निर्देशांक मानचित्र से बाहर हैं: ',garage:'गैराज',model:'मॉडल',color:'रंग',resume:'जारी रखें',exit:'बाहर निकलें',export:'सहेजें',import:'लोड',achT:'उपलब्धियां',speed:'गति',kmh:'किमी/घं',score:'स्कोर',cp:'चेकपॉइंट',lap:'लैप',police:'पुलिस',m:' मी',here:'यहाँ',scoreIs:'स्कोर:',gameover:'खेल खत्म',retry:'दोबारा',loading:'लोड हो रहा…',ready:'तैयार! खेलें',play:'खेलें',distStart:'शुरुआती जिला',allCity:'पूरा ओडेसा',starPlus:'वांछित! +1 स्टार.',starMinus:'-1 स्टार.',help:'W/S — गैस/ब्रेक, A/D — स्टीयरिंग।<br>चेकपॉइंट लें। स्टार न लें। पुलिस से बचें।',tagline:'पीछा • वांछित • चेकपॉइंट',fsHint:'फ़ुलस्क्रीन से ESC दबाकर निकलें',bonus500:'बोनस +500!',newSkin:'नई गाड़ी: ',achUnlock:'उपलब्धि: ',license:'लाइसेंस रद्द',skin_blue:'नीली',skin_red:'लाल',skin_gold:'सुनहरी',skin_black:'काली',skin_chrome:'क्रोम',},
 };
 // ===== v50: extra i18n keys + Result wording =====
 try{
@@ -7656,7 +8243,7 @@ function buildSettings(){
     }catch(e){}
     gi('bonusGo').addEventListener('click',()=>{ redeemCode(gi('bonusIn').value); buildSettings(); });
     gi('btnResume').addEventListener('click',()=>{ hideSettings(); if(!gameEnded) paused=false; try{applyVolumes();}catch(e){} });
-    gi('btnExit').addEventListener('click',()=>{ hideSettings(); try{restartGame();}catch(e){} paused=true; const sp=document.getElementById('splash'); if(sp) sp.style.display='flex'; try{writeSave();}catch(e){} });
+    gi('btnExit').addEventListener('click',()=>{ hideSettings(); try{restartGame();}catch(e){} paused=true; const sp=document.getElementById('splash'); if(sp) sp.style.display='flex'; try{ prefillSpawn(); renderSpawnReport(); }catch(e){} try{writeSave();}catch(e){} }); /*v98*/
     gi('btnExport').addEventListener('click',()=>{ exportSave(); });
     gi('btnImport').addEventListener('click',()=>{ gi('fileImp').click(); });
     gi('fileImp').addEventListener('change',(e)=>{ importSave(e.target.files[0]); });
