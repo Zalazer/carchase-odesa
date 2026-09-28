@@ -1684,8 +1684,8 @@ function stopPosterMat(){
         const arr=new Uint8Array(n*3), raw=atob(d.d);
         for(let i=0;i<n*3;i++) arr[i]=raw.charCodeAt(i);
         const tx=new THREE.DataTexture(arr,d.w,d.h,THREE.RGBFormat);
-        tx.needsUpdate=true; tx.minFilter=THREE.LinearFilter; tx.magFilter=THREE.LinearFilter;
-        stopPosterM=new THREE.MeshLambertMaterial({map:tx});
+        tx.needsUpdate=true; tx.minFilter=THREE.LinearFilter; tx.magFilter=THREE.LinearFilter; tx.flipY=true;
+        stopPosterM=new THREE.MeshLambertMaterial({map:tx}); // v103: flipY
     }catch(e){ return null; }
     return stopPosterM;
 }
@@ -1696,7 +1696,7 @@ function loadChunkStops(cx,cz,chunkKey){
     const group=new THREE.Group();
     for(const si of idxList){
         const s=STOP_POINTS[si];
-        if(tooCloseToAnyStreet(s.x,s.z,0.8,null)) continue;
+        if(tooCloseToAnyStreet(s.x,s.z,0.2,null)) continue;/*v104*/
         if(circleHitsBuilding({x:s.x,z:s.z},1.9)) continue;
         if(archFloorAt(s.x,s.z)!==null) continue;
         if(onRails(s.x,s.z,2.0)) continue;
@@ -2927,10 +2927,7 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
                 if(midX<x0||midX>=x1||midZ<z0||midZ>=z1) continue;
                 // v79: квад целиком не дропаем (это и давало просветы) — markClip обрежет концы по границе
                 const ra=-pa.tz, rza=pa.tx, rb=-pb.tz, rzb=pb.tx;
-                // v80: у арок линии идут по суженной дороге
-                const _bHW=Math.max(street.width, street.cls==='main'?6:5)/2;
-                const _oA=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHWm(pa.x,pa.z,_bHW,pc)-0.35));
-                const _oB=Math.sign(perpOffset)*Math.min(Math.abs(perpOffset), Math.max(0.2, archNarrowHWm(pb.x,pb.z,_bHW,pc)-0.35));
+                // v80: у арок линииif(mn==='boat'){c.fillStyle='#eef2f7';c.beginPath();c.moveTo(4,29);c.lineTo(46,25);c.lineTo(59,29);c.lineTo(50,36);c.lineTo(10,37);c.closePath();c.fill();c.fillStyle='#c62828';c.fillRect(4,29,50,2);c.fillStyle='#263038';c.fillRect(30,19,12,6);c.fillStyle='rgba(159,208,255,0.85)';c.fillRect(32,20,8,3);c.fillStyle='#111';c.fillRect(3,26,5,9);c.fillRect(1,34,7,2);c.strokeStyle='rgba(255,255,255,0.7)';c.lineWidth=1;c.beginPath();c.moveTo(2,33);c.lineTo(12,33);c.moveTo(0,36);c.lineTo(9,36);c.stroke();c.fillStyle='rgba(255,255,255,0.5)';c.fillRect(2,40,60,2);return;}/*v113*/5));
                 let ax=pa.x+ra*_oA, az=pa.z+rza*_oA;
                 let bx=pb.x+rb*_oB, bz=pb.z+rzb*_oB;
                 const _mc=markClip(street,ax,az,bx,bz,pc); // v86: мемоизировано
@@ -3643,12 +3640,18 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
 
     if(detailedModels&&treeGeosReady()){ try{buildDetailTrees(group,treeList,chunkKey,destructibles);}catch(e){} }
     else if(treeList.length){
-        const _fir=(typeof MODELS!=='undefined'&&MODELS.fir&&typeof detailedModels!=='undefined'&&!detailedModels); // v102: ель на низком/среднем
-        const _tgeo=_fir?firGeos()[0]:trunkGeoUnit, _lgeo=_fir?firGeos()[1]:crownGeoUnit;
-        const trunkIM=new THREE.InstancedMesh(_tgeo,trunkMatShared,treeList.length);
-        const crownIM=new THREE.InstancedMesh(_lgeo,crownMatShared,treeList.length*4);
+        // v103: ели отдельно от шариков (каждая пятая)
+        const _firOn=(typeof MODELS!=='undefined'&&MODELS.fir&&typeof detailedModels!=='undefined'&&!detailedModels);
+        const _norm=[], _firs=[];
+        if(_firOn){ try{ firGeos(); }catch(e){} }
+        for(const tp of treeList){
+            const _h=Math.abs(((tp.x*13+tp.z*7)|0)%5);
+            if(_firOn&&_h===0) _firs.push(tp); else _norm.push(tp);
+        }
+        const trunkIM=new THREE.InstancedMesh(trunkGeoUnit,trunkMatShared,Math.max(1,_norm.length));
+        const crownIM=new THREE.InstancedMesh(crownGeoUnit,crownMatShared,Math.max(4,_norm.length*4));
         trunkIM.frustumCulled=false; crownIM.frustumCulled=false;
-        treeList.forEach((tp,idx)=>{
+        _norm.forEach((tp,idx)=>{
             const bm=treeBaseMatrices(tp);
             trunkIM.setMatrixAt(idx,bm[0]);
             for(let k=0;k<4;k++){ crownIM.setMatrixAt(idx*4+k,bm[1+k]); crownIM.setColorAt(idx*4+k,tp.fol); }
@@ -3656,7 +3659,23 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
         });
         trunkIM.instanceMatrix.needsUpdate=true; crownIM.instanceMatrix.needsUpdate=true;
         if(crownIM.instanceColor) crownIM.instanceColor.needsUpdate=true;
-        group.add(trunkIM); group.add(crownIM); any=true;
+        if(_norm.length){ group.add(trunkIM); group.add(crownIM); }
+        if(_firs.length){
+            const _fg=firGeos();
+            const firTrunkIM=new THREE.InstancedMesh(_fg[0],trunkMatShared,_firs.length);
+            const firLeafIM=new THREE.InstancedMesh(_fg[1],crownMatShared,_firs.length);
+            firTrunkIM.frustumCulled=false; firLeafIM.frustumCulled=false;
+            _firs.forEach((tp,idx)=>{
+                const bm=treeBaseMatrices(tp);
+                firTrunkIM.setMatrixAt(idx,bm[0]);
+                firLeafIM.setMatrixAt(idx,bm[1]);
+                try{ firLeafIM.setColorAt(idx,tp.fol); }catch(e){}
+                destructibles.push({kind:'tree',x:tp.x,z:tp.z,y:tp.y,radius:1.0,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey,ims:{trunk:firTrunkIM,crown:firLeafIM},iid:idx,tp});
+            });
+            firTrunkIM.instanceMatrix.needsUpdate=true; firLeafIM.instanceMatrix.needsUpdate=true;
+            if(firLeafIM.instanceColor) firLeafIM.instanceColor.needsUpdate=true;
+            group.add(firTrunkIM); group.add(firLeafIM);
+        } any=true;
     }
     if(lightList.length){
         const nL=lightList.length;
@@ -3796,14 +3815,20 @@ function tramHQGeos(){
 function tramHQMat(k){
     const ck='__tramHQM'+k;
     if(window[ck]) return window[ck];
-    const M=MODELS.tramTex[['m0','m1'][k]];
-    const n=M.w*M.h, arr=new Uint8Array(n*3), raw=atob(M.d);
-    for(let i=0;i<n*3;i++) arr[i]=raw.charCodeAt(i);
-    const tx=new THREE.DataTexture(arr,M.w,M.h,THREE.RGBFormat);
-    tx.needsUpdate=true; tx.minFilter=THREE.LinearFilter; tx.magFilter=THREE.LinearFilter; tx.flipY=true;
-    const m=new THREE.MeshLambertMaterial({map:tx});
-    window[ck]=m; return m;
-}
+    try{
+        const M=MODELS.tramTex[['m0','m1'][k]];
+        const n=M.w*M.h, arr=new Uint8Array(n*3), raw=atob(M.d);
+        for(let i=0;i<n*3;i++) arr[i]=raw.charCodeAt(i);
+        const tx=new THREE.DataTexture(arr,M.w,M.h,THREE.RGBFormat);
+        tx.needsUpdate=true; tx.minFilter=THREE.LinearFilter; tx.magFilter=THREE.LinearFilter; tx.flipY=true;
+        const m=new THREE.MeshLambertMaterial({map:tx,side:THREE.DoubleSide});
+        window[ck]=m; return m;
+    }catch(e){
+        try{ if(typeof console!=="undefined"&&console.warn) console.warn("[tramHQMat]",(e&&e.message)||e); }catch(_){}
+        const f=new THREE.MeshLambertMaterial({color:0xdfe3e6,side:THREE.DoubleSide});
+        window[ck]=f; return f;
+    }
+}/*v119*/
 let tramHQIM0=null, tramHQIM1=null;
 let firTrunkGeo=null, firLeafGeo=null;
 function firGeos(){
@@ -3818,13 +3843,29 @@ function firGeos(){
     firTrunkGeo=tg; firLeafGeo=lg;
     return [tg,lg];
 }
+/*v107 roofs: building top height for heli landing/collision*/
+function buildingTopAt(x,z){
+ try{
+  const cands=queryGrid(x,z,2);
+  let top=-1e9;
+  for(const idx of cands){
+   const bld=buildings[idx];if(!bld)continue;
+   if(x<bld.minX||x>bld.maxX||z<bld.minZ||z>bld.maxZ)continue;
+   if(!pointInPolygon(x,z,bld.polygon))continue;
+   if(typeof archData!=='undefined'&&archData&&archData.get(idx))continue;
+   let y=0;try{y=getTerrainY(x,z)+(bld.h||0);}catch(e){continue;}
+   if(y>top)top=y;
+  }
+  return top;
+ }catch(e){return -1e9;}
+}
 function updateHeli(dt){
     try{
         const fwd=keys.w||keys.W||keys.KeyW||keys.ArrowUp||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y<-0.2);
         const rev=keys.s||keys.S||keys.KeyS||keys.ArrowDown||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y>0.2);
         const sL=(keys.a||keys.A||keys.KeyA||keys.ArrowLeft)?1:0, sR=(keys.d||keys.D||keys.KeyD||keys.ArrowRight)?1:0;
         const jx=(typeof joystickState!=='undefined'&&Math.abs(joystickState.x)>0.15)?joystickState.x:0;
-        playerCar.rotation.y+=(sR-sL+jx)*1.7*dt;
+        playerCar.rotation.order='YXZ';playerCar.rotation.y+=(sL-sR+jx)*1.7*dt;/*v105*//*v106*//*v112*/
         const yaw=playerCar.rotation.y;
         const fx=Math.sin(yaw), fz=Math.cos(yaw);
         if(typeof playerSpeed==='undefined') playerSpeed=0;
@@ -3835,25 +3876,130 @@ function updateHeli(dt){
         const cruise=surfY+2+playerSpeed*1.1;
         const targetY=Math.min(surfY+80,Math.max(surfY+1.2,cruise));
         const stepX=fx*playerSpeed*dt, stepZ=fz*playerSpeed*dt;
-        if(playerCar.position.y<surfY+9){
-            const moved=moveWithBuildingCollision(playerCar,stepX,stepZ,BODY_RADIUS);
-            if(!moved){
-                playerSpeed*=0.4;
-                if(typeof collisionCooldown!=='undefined'&&collisionCooldown<=0&&typeof lowSpeed==='function'&&!lowSpeed()){ collisionCooldown=1.0; try{ addWanted(1); audioCrash('car'); }catch(e){} }
-            }
-        }else{
-            playerCar.position.x+=stepX; playerCar.position.z+=stepZ;
-        }
+        {const _nx=playerCar.position.x+stepX,_nz=playerCar.position.z+stepZ;let _top=-1e9;try{_top=buildingTopAt(_nx,_nz);}catch(e){}if(playerCar.position.y>_top+1.5){playerCar.position.x=_nx;playerCar.position.z=_nz;}else{const moved=moveWithBuildingCollision(playerCar,stepX,stepZ,BODY_RADIUS);if(!moved){playerSpeed*=0.4;if(typeof collisionCooldown!=='undefined'&&collisionCooldown<=0&&typeof lowSpeed==='function'&&!lowSpeed()){collisionCooldown=1.0;try{addWanted(1);audioCrash('car');}catch(e){}}}}}/*v107*/
         playerCar.position.y+=(targetY-playerCar.position.y)*Math.min(1,3*dt);
         const gy=getRoadY(playerCar.position.x,playerCar.position.z);
-        if(playerCar.position.y<gy+1.2) playerCar.position.y=gy+1.2;
+        try{const _rt=buildingTopAt(playerCar.position.x,playerCar.position.z);const _fl=Math.max(gy+1.2,_rt+1.0);if(playerCar.position.y<_fl){playerCar.position.y=_fl;if(playerSpeed<3)playerSpeed=0;}}catch(e){if(playerCar.position.y<gy+1.2)playerCar.position.y=gy+1.2;}/*v107*/
         if(playerCar.position.y>gy+80) playerCar.position.y=gy+80;
         playerCar.rotation.x=THREE.MathUtils.lerp(playerCar.rotation.x||0,THREE.MathUtils.clamp(-playerSpeed*0.012,-0.35,0.1),Math.min(1,4*dt));
-        playerCar.rotation.z=THREE.MathUtils.lerp(playerCar.rotation.z||0,THREE.MathUtils.clamp(-(sR-sL+jx)*0.3,-0.4,0.4),Math.min(1,4*dt));
+        playerCar.rotation.z=THREE.MathUtils.lerp(playerCar.rotation.z||0,THREE.MathUtils.clamp((sL-sR+jx)*0.3,-0.4,0.4)/*v112*//*v105*/,Math.min(1,4*dt)); // v103: крен правильный
+        try{for(const ch of playerCar.children){if(ch.userData){if(ch.userData.rotor){if(playerSpeed>19.6){ch.visible=false;}else{ch.visible=true;if(playerSpeed>0.5){ch.rotation.y+=dt*(20+playerSpeed*1.2);}}}if(ch.userData.blur&&ch.material){if(playerSpeed>0.5){ch.visible=true;try{ch.material.opacity=(playerSpeed>19.6)?0.32:0.10+Math.min(0.22,playerSpeed*0.008);}catch(e){}}else{ch.visible=false;}}}}}catch(e){}/*v109*//*v107*/ // v103: винт крутится
         playerCar.position.x=THREE.MathUtils.clamp(playerCar.position.x,DIST_MIN_X+3,DIST_MAX_X-3);
         playerCar.position.z=THREE.MathUtils.clamp(playerCar.position.z,DIST_MIN_Z+3,DIST_MAX_Z-3);
         if(typeof collisionCooldown!=='undefined'&&collisionCooldown>0){ collisionCooldown-=dt; if(collisionCooldown<0) collisionCooldown=0; }
     }catch(e){}
+}
+
+/*v104 water: boat+ship low/high, moored spawn, control*/
+const BOAT_CFG={boatSpeed:25,shipSpeed:9,boatY:-0.15,shipY:-3.6};/*v111*//*v113*/
+function isWaterCar(m){return m==='boat'||m==='ship'||m==='boatLow'||m==='shipLow';}
+function portWaterSpot(){
+ try{
+  let sx=0,sz=0,n=0;
+  if(typeof PORT_POLY!=='undefined'&&PORT_POLY&&PORT_POLY.length){
+   for(const p of PORT_POLY){sx+=p[0];sz+=p[1];n++;}
+   sx/=n;sz/=n;
+  }else{sx=-450;sz=-1700;}
+  const cands=[[sx,sz],[sx+120,sz],[sx-120,sz],[sx,sz+120],[sx,sz-120],[sx+250,sz+250],[sx-250,sz-250]];
+  for(const q of cands){
+   try{
+    if(typeof getTerrainY==='function'&&getTerrainY(q[0],q[1])<WATER_LEVEL) return {x:q[0],z:q[1]};
+   }catch(e){}
+  }
+  return {x:sx,z:sz};
+ }catch(e){return {x:-450,z:-1700};}
+}
+function portTeleport(){
+ try{
+  const s=portWaterSpot();
+  if(typeof playerCar!=='undefined'&&playerCar){
+   playerCar.position.x=s.x;playerCar.position.z=s.z;
+   playerCar.position.y=WATER_LEVEL+1.0;
+   if(typeof playerSpeed!=='undefined') playerSpeed=0;
+  }
+ }catch(e){}
+}
+function updateBoat(dt){
+ try{
+  const cur=(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar)||'boat';
+  const ship=(cur==='ship'||cur==='shipLow');
+  const top=ship?BOAT_CFG.shipSpeed:BOAT_CFG.boatSpeed;
+  const rideY=WATER_LEVEL+(ship?BOAT_CFG.shipY:BOAT_CFG.boatY);
+  const fwd=keys.w||keys.W||keys.KeyW||keys.ArrowUp||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y<-0.2);
+  const rev=keys.s||keys.S||keys.KeyS||keys.ArrowDown||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y>0.2);
+  const sL=(keys.a||keys.A||keys.KeyA||keys.ArrowLeft)?1:0, sR=(keys.d||keys.D||keys.KeyD||keys.ArrowRight)?1:0;
+  const jx=(typeof joystickState!=='undefined'&&Math.abs(joystickState.x)>0.15)?joystickState.x:0;
+  playerCar.rotation.y+=(sL-sR+jx)*1.4*dt;/*v112*/
+  const yaw=playerCar.rotation.y, fx=Math.sin(yaw), fz=Math.cos(yaw);
+  if(typeof playerSpeed==='undefined') playerSpeed=0;
+  if(fwd) playerSpeed=Math.min(top,playerSpeed+10*dt);
+  else if(rev) playerSpeed=Math.max(0,playerSpeed-14*dt);
+  else playerSpeed*=Math.pow(0.5,dt);
+  playerCar.position.x+=fx*playerSpeed*dt;playerCar.position.z+=fz*playerSpeed*dt;
+  let gy=0;
+  try{gy=getTerrainY(playerCar.position.x,playerCar.position.z);}catch(e){}
+  if(gy>WATER_LEVEL+0.4){playerSpeed*=Math.pow(0.1,dt);}
+  playerCar.position.y+=(rideY-playerCar.position.y)*Math.min(1,3*dt);
+  playerCar.rotation.x=THREE.MathUtils.lerp(playerCar.rotation.x||0,THREE.MathUtils.clamp(-playerSpeed*0.008,-0.2,0.08),Math.min(1,4*dt));
+  playerCar.rotation.z=THREE.MathUtils.lerp(playerCar.rotation.z||0,THREE.MathUtils.clamp((sR-sL-jx)*0.2,-0.3,0.3)/*v112*/,Math.min(1,4*dt));
+  playerCar.position.x=THREE.MathUtils.clamp(playerCar.position.x,DIST_MIN_X+3,DIST_MAX_X-3);
+  playerCar.position.z=THREE.MathUtils.clamp(playerCar.position.z,DIST_MIN_Z+3,DIST_MAX_Z-3);
+  if(typeof collisionCooldown!=='undefined'&&collisionCooldown>0){collisionCooldown-=dt;if(collisionCooldown<0)collisionCooldown=0;}
+ }catch(e){}
+}
+function waterShoreFace(px,pz,fallback){try{for(var _rr=6;_rr<=192;_rr*=2){/*v115*/for(var _a=0;_a<8;_a++){var _dx=Math.cos(_a*0.7853982)*_rr,_dz=Math.sin(_a*0.7853982)*_rr,_t=0;try{_t=getTerrainY(px+_dx,pz+_dz);}catch(e){continue;}if(_t>WATER_LEVEL+0.3)return Math.atan2(_dx,_dz)+Math.PI/2;}};}catch(e){}return fallback;}/*v114*/
+function loadChunkBoats(cx,cz,chunkKey){
+ try{
+  const x0=DIST_MIN_X+cx*CHUNK_SIZE, z0=DIST_MIN_Z+cz*CHUNK_SIZE;
+  const xc=x0+CHUNK_SIZE/2, zc=z0+CHUNK_SIZE/2;
+  const probes=[[xc,zc],[x0+12,z0+12],[x0+CHUNK_SIZE-12,z0+12],[x0+12,z0+CHUNK_SIZE-12],[x0+CHUNK_SIZE-12,z0+CHUNK_SIZE-12]];
+  const wet=[];
+  for(const q of probes){try{if(getTerrainY(q[0],q[1])<WATER_LEVEL)wet.push(q);}catch(e){}}
+  if(wet.length<2) return null;
+  if(typeof MODELS==='undefined'||!MODELS.cars||!MODELS.cars.boatLow) return null;
+  const group=new THREE.Group();
+  const h=Math.abs((cx*31+cz*17)|0);
+  const nb=2+(h%2);
+  const spots=[];
+  for(let i=0;i<nb&&i<wet.length+1;i++){
+   const base=wet[i%wet.length];
+   const ox=((h>>(i*3))%40)-20, oz=((h>>(i*3+2))%40)-20;
+   const px=base[0]+ox, pz=base[1]+oz;
+   try{if(getTerrainY(px,pz)>=WATER_LEVEL)continue;}catch(e){continue;}
+   spots.push({x:px,z:pz,face:waterShoreFace(px,pz,((h>>(i*4))%628)/100)});
+  }
+  if(spots.length){
+   try{
+    const g=carGeos('boatLow');
+    const pIM=new THREE.InstancedMesh(g.paint,new THREE.MeshLambertMaterial({color:0xf2f2f2,side:THREE.DoubleSide}),spots.length);
+    const dIM=new THREE.InstancedMesh(g.dark,waterDarkMat,spots.length);
+    pIM.frustumCulled=false;dIM.frustumCulled=false;
+    const M=new THREE.Matrix4(),P=new THREE.Vector3(),Q=new THREE.Quaternion(),E=new THREE.Euler(),S=new THREE.Vector3(0.67,0.67,0.67);
+    spots.forEach((s,i)=>{
+     E.set(0,s.face,0);Q.setFromEuler(E);P.set(s.x,WATER_LEVEL+BOAT_CFG.boatY,s.z);M.compose(P,Q,S);
+     pIM.setMatrixAt(i,M);dIM.setMatrixAt(i,M);
+    });
+    pIM.instanceMatrix.needsUpdate=true;dIM.instanceMatrix.needsUpdate=true;
+    group.add(pIM);group.add(dIM);
+   }catch(e){}
+  }
+  let inPort=false;
+  try{if(typeof inPortPoly==='function'){inPort=inPortPoly(xc,zc);}}catch(e){}
+  if(inPort&&MODELS.cars.shipLow&&(h%3===0)){
+   try{
+    const g2=carGeos('shipLow');
+    const px=xc+((h>>5)%60)-30, pz=zc+((h>>7)%60)-30;
+    const p1=new THREE.Mesh(g2.paint,new THREE.MeshLambertMaterial({color:0xd8d8d8,side:THREE.DoubleSide}));
+    const d1=new THREE.Mesh(g2.dark,waterDarkMat);
+    p1.scale.setScalar(0.35);d1.scale.setScalar(0.35);/*v111*/
+    p1.position.set(px,WATER_LEVEL+BOAT_CFG.shipY,pz);
+    d1.position.set(px,WATER_LEVEL+BOAT_CFG.shipY,pz);
+    p1.rotation.y=waterShoreFace(px,pz,((h>>9)%628)/100);d1.rotation.y=p1.rotation.y;/*v114*/
+    group.add(p1);group.add(d1);
+   }catch(e){}
+  }
+  return group.children.length?group:null;
+ }catch(e){return null;}
 }
 function createRailVehicles(){
     try{
@@ -4023,15 +4169,15 @@ function createRailVehicles(){
             const _nWh=N*4+10*7*4;
             wheelIM=new THREE.InstancedMesh(_whG,_dark,_nWh);
             for(const im of [tramBodyIM,tramWinIM,tramMastIM,tramBarIM,tramRoofIM,tramEndIM,wheelIM]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(im); }
-            try{ // v102: детальный трамвай
+            function initTramHQ(N){ try{ // v102: детальный трамвай
                 if(typeof MODELS!=='undefined'&&MODELS.tramHQ){
                     const _tg=tramHQGeos();
                     tramHQIM0=new THREE.InstancedMesh(_tg[0],tramHQMat(0),N);
                     tramHQIM1=new THREE.InstancedMesh(_tg[1],tramHQMat(1),N);
                     for(const im of [tramHQIM0,tramHQIM1]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.visible=false; scene.add(im); }
                 }
-            }catch(e){}
-            _tspots.forEach((sp,i)=>{
+            }catch(e){ try{ if(typeof console!=="undefined"&&console.warn) console.warn("[tramHQ]",(e&&e.message)||e); window.__tramHQErr=String((e&&e.message)||e); }catch(_){} } }/*v115*/
+            try{ initTramHQ(N); }catch(e){}_tspots.forEach((sp,i)=>{
                 railVehicles.push({kind:'tram',route:sp.route,s:sp.s,dir:sp.dir,speed:12,lat:0,dwell:0,spin:0,idx:i,wheelBase:i*4,wheelZ:3.5,units:[{off:0,x:0,z:0,y:0}],x:0,z:0,fx:0,fz:1});
             });
         }
@@ -4226,6 +4372,7 @@ function applyTrainDetail(){
         if(typeof wagonIM!=='undefined'&&wagonIM){ wagonIM.visible=!det; }
         for(const im of trainDetailIMs){ im.visible=!!det; }
         if(typeof tramHQIM0!=='undefined'&&tramHQIM0){ tramHQIM0.visible=!!det; tramHQIM1.visible=!!det; } // v102
+        if(det&&typeof initTramHQ==='function'&&typeof tramHQIM0!=='undefined'&&!tramHQIM0){ try{ initTramHQ((typeof _tspots!=="undefined"&&_tspots&&_tspots.length)||2); }catch(e){} if(typeof tramHQIM0!=='undefined'&&tramHQIM0){ tramHQIM0.visible=true; tramHQIM1.visible=true; } }/*v115*/
         if(typeof tramBodyIM!=='undefined'&&tramBodyIM){ const _sv=!det; tramBodyIM.visible=_sv; tramWinIM.visible=_sv; tramRoofIM.visible=_sv; tramEndIM.visible=_sv; }
     }catch(e){}
 }
@@ -4751,7 +4898,7 @@ function loadChunkParked(cx,cz,chunkKey){
     const parkSpots=spots.filter((c,i)=>i%2===0&&!c.onRoad); // v26: стоящие только вне дороги
     const ncol=PARKED_COLORS.length;
     const useDetP=detailedModels&&treeGeosReady();
-    const detModels=useDetP?Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow') /*v102*/:[];
+    const detModels=useDetP?Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow'&&n!=='boat'&&n!=='boatLow'&&n!=='ship'&&n!=='shipLow')/*v104*/ /*v102*/:[];
     const detOff=detModels.length?Math.abs((cx*31+cz*17)|0)%detModels.length:0;
     const detSub=[];
     for(let k=0;k<6&&k<detModels.length;k++) detSub.push(detModels[(detOff+k)%detModels.length]);
@@ -5290,7 +5437,7 @@ function loadChunk(cx,cz){
         tryPart('roadSigns',()=>loadChunkRoadSigns(cx,cz,key)),
         tryPart('parked',()=>loadChunkParked(cx,cz,key)),
         tryPart('rails',()=>loadChunkRails(cx,cz)),
-        tryPart('stops',()=>loadChunkStops(cx,cz,key))
+        tryPart('stops',()=>loadChunkStops(cx,cz,key)),tryPart('boats',()=>loadChunkBoats(cx,cz,key))/*v104*/
     ];
     for(const p of parts) if(p) group.add(p);
 
@@ -6706,7 +6853,7 @@ function shovePlayer(nx,nz){
     if(!circleHitsBuilding({x:hx,z:hz},1.0)){ playerCar.position.x=hx; playerCar.position.z=hz; }
 }
 function updatePlayer(dt){
-    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'){ updateHeli(dt); return; } // v102: полет
+    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'){ updateHeli(dt); return; }if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&(SAVE.inv.curCar==='boat'||SAVE.inv.curCar==='ship')){ updateBoat(dt); return; }/*v104*/ // v102: полет
     try{ if(window.__spawnXY&&!window.__spawnDone&&typeof applyCoordSpawn==='function'&&typeof playerCar!=='undefined'&&playerCar){ window.__spawnDone=true; applyCoordSpawn(); } }catch(e){} // v95
     const forward = keys.w||keys.W||keys.KeyW||keys.ArrowUp||joystickState.y<-0.2;
     const reverse = keys.s||keys.S||keys.KeyS||keys.ArrowDown||joystickState.y>0.2;
@@ -7557,7 +7704,7 @@ function drawCarThumb(cv,mn){
     try{
         const c=cv.getContext('2d');
         c.clearRect(0,0,64,44);
-        c.fillStyle='#23262b'; c.fillRect(0,0,64,44);
+        c.fillStyle=(mn==='heli')?'#f5f0dc':((mn==='boat'||mn==='ship')?'#1a4d8f':'#23262b'); c.fillRect(0,0,64,44);if(mn==='heli'||mn==='heliLow'){c.strokeStyle='#101216';c.lineWidth=2;c.beginPath();c.moveTo(6,9);c.lineTo(58,9);c.stroke();c.fillStyle='#101216';c.fillRect(30,9,4,7);c.fillStyle='#8fa3bf';c.beginPath();c.ellipse(38,26,12,8,0,0,Math.PI*2);c.fill();c.fillStyle='rgba(159,208,255,0.55)';c.beginPath();c.ellipse(44,24,5,4,0,0,Math.PI*2);c.fill();c.fillStyle='#8fa3bf';c.fillRect(8,22,22,4);c.fillStyle='#101216';c.fillRect(6,13,3,12);c.fillRect(28,34,3,5);c.fillRect(44,34,3,5);c.fillStyle='#3a4048';c.fillRect(24,39,30,2);return;}/*v106*/ // v103
         const wheels=(x0,yB,w)=>{
             c.fillStyle='#101216';
             c.beginPath(); c.arc(x0+w*0.22,yB,w*0.10,0,Math.PI*2); c.fill();
@@ -7603,9 +7750,7 @@ function drawCarThumb(cv,mn){
         hull.forEach((p,i)=>{ const X=ox+p[0]*k, Y=oy-p[1]*k; if(i)c.lineTo(X,Y); else c.moveTo(X,Y); });
         c.closePath(); c.fill();
         c.strokeStyle='rgba(0,0,0,0.55)'; c.lineWidth=1; c.stroke();
-        c.fillStyle='rgba(159,208,255,0.55)';
-        c.fillRect(32-W*k*0.27, oy-mxy*k+H*k*0.12, W*k*0.54, Math.max(1.5,H*k*0.16));
-        wheels(32-W*k/2, oy-mny*k-1, W*k);
+        if(mn==='boat'){c.fillStyle='#eef2f7';c.beginPath();c.moveTo(4,29);c.lineTo(46,25);c.lineTo(59,29);c.lineTo(50,36);c.lineTo(10,37);c.closePath();c.fill();c.fillStyle='#c62828';c.fillRect(4,29,50,2);c.fillStyle='#263038';c.fillRect(30,19,12,6);c.fillStyle='rgba(159,208,255,0.85)';c.fillRect(32,20,8,3);c.fillStyle='#111';c.fillRect(3,26,5,9);c.fillRect(1,34,7,2);c.strokeStyle='rgba(255,255,255,0.7)';c.lineWidth=1;c.beginPath();c.moveTo(2,33);c.lineTo(12,33);c.moveTo(0,36);c.lineTo(9,36);c.stroke();c.fillStyle='rgba(255,255,255,0.5)';c.fillRect(2,40,60,2);return;}/*v119*/if(mn==='ship'){c.fillStyle='#1c2733';c.fillRect(4,30,56,8);c.fillStyle='#f2f2f2';c.fillRect(14,18,34,12);c.fillRect(22,10,18,8);c.fillStyle='#c62828';c.fillRect(30,3,8,7);c.fillStyle='#ffd34d';c.fillRect(18,22,3,3);c.fillRect(26,22,3,3);c.fillRect(34,22,3,3);c.fillStyle='rgba(255,255,255,0.5)';c.fillRect(2,39,60,2);return;}/*v112*/
     }catch(e){}
 }
 
@@ -7632,7 +7777,7 @@ function renderGarage(){
     lb2.textContent=t('model')+':';
     gr.appendChild(lb2);
     const mc=document.createElement('div');
-    const models=['old'].concat(Object.keys(MODELS.cars).filter(n=>n!=='heliLow')); // v102: вертолет в ангаре
+    const models=['old'].concat(Object.keys(MODELS.cars).filter(n=>n!=='heliLow'&&n!=='boatLow'&&n!=='shipLow')/*v104*/); // v102: вертолет в ангаре
     for(const mn of models){
         const b=document.createElement('button');
         b.style.cssText='margin:0 4px 6px 0;padding:4px;border-radius:8px;border:2px solid '+(SAVE.inv.curCar===mn?'#ffd34d':'#555')+';background:#1d232a;color:#f2f2f2;cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;';
@@ -7643,7 +7788,7 @@ function renderGarage(){
         lb.textContent=(mn==='old'?'Old':mn);
         lb.style.cssText='font-size:10px;margin-top:2px;';
         b.appendChild(lb);
-        b.addEventListener('click',()=>{ SAVE.inv.curCar=mn; writeSave(); rebuildPlayerMesh(); renderGarage(); });
+        b.addEventListener('click',()=>{ SAVE.inv.curCar=mn; writeSave(); rebuildPlayerMesh(); try{if((mn==='boat'||mn==='ship')&&typeof portTeleport==='function'){portTeleport();}}catch(e){} renderGarage();/*v104*/ });
         mc.appendChild(b);
     }
     gr.appendChild(mc);
@@ -7662,19 +7807,21 @@ function carGeos(name){
     pg.computeVertexNormals();
     const dg=new THREE.BufferGeometry();
     dg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(c.dark),3));
-    dg.setAttribute('color',new THREE.Float32BufferAttribute(b64F32(c.darkCol),3));
+    const _dc=b64F32(c.darkCol||c.darkColU);const _dp=b64F32(c.dark);dg.setAttribute('position',new THREE.Float32BufferAttribute(_dp,3));let _col=_dc;if(c.darkColU&&_dc.length<9){_col=new Float32Array((_dp.length/3)*3);for(let _i=0;_i<_col.length;_i+=3){_col[_i]=_dc[0];_col[_i+1]=_dc[1];_col[_i+2]=_dc[2];}}dg.setAttribute('color',new THREE.Float32BufferAttribute(_col,3));/*v104*/
     dg.computeVertexNormals();
     pg.userData.shared=true; dg.userData.shared=true;
     const g={paint:pg,dark:dg};
     carGeoCache[name]=g; return g;
 }
-const detailDarkMat=new THREE.MeshLambertMaterial({vertexColors:true});
+const detailDarkMat=new THREE.MeshLambertMaterial({vertexColors:true});const rotorMat=new THREE.MeshLambertMaterial({color:0x15181d,side:THREE.DoubleSide});/*v107*//*v114*/const waterDarkMat=new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide});/*v111*/
 function buildDetailCarMeshes(name,paintHex){
     const g=carGeos(name);
-    const pm=new THREE.Mesh(g.paint,new THREE.MeshLambertMaterial({color:paintHex}));
+    const _wWater=(name==='boat'||name==='boatLow'||name==='ship'||name==='shipLow');
+    const _wDS=(name==='ship'||name==='shipLow')?0.35:0.67;
+    const pm=new THREE.Mesh(g.paint,new THREE.MeshLambertMaterial({color:paintHex,side:_wWater?THREE.DoubleSide:THREE.FrontSide}));/*v111*/
     pm.userData.paint=true;
-    const dm=new THREE.Mesh(g.dark,detailDarkMat);
-    pm.scale.setScalar(0.67); dm.scale.setScalar(0.67);
+    const dm=new THREE.Mesh(g.dark,_wWater?waterDarkMat:detailDarkMat);
+    pm.scale.setScalar(_wDS); dm.scale.setScalar(_wDS);
     pm.userData.detail=true; dm.userData.detail=true;
     return [pm,dm];
 }
@@ -7682,8 +7829,25 @@ function isBodyMesh(o){ return o.isMesh&&(o.geometry===carBodyGeo||o.geometry===
 function swapCarVisual(group,useDetail,modelName,paintHex){
     try{
         for(const ch of [...group.children]){ if(isBodyMesh(ch)) group.remove(ch); }
-        if(modelName==='heli'&&!useDetail&&MODELS.cars.heliLow) modelName='heliLow'; // v102: упрощенный вертолет
-        if(useDetail&&modelName&&modelName!=='old'&&MODELS.cars[modelName]){
+        if(modelName==='heli'&&!useDetail&&MODELS.cars.heliLow) modelName='heliLow';if(modelName==='boat'&&!useDetail&&MODELS.cars.boatLow) modelName='boatLow';if(modelName==='ship'&&!useDetail&&MODELS.cars.shipLow) modelName='shipLow';/*v104*/ // v102: упрощенный вертолет
+        if((modelName==='heli'||modelName==='heliLow')&&MODELS.cars[modelName]&&MODELS.cars[modelName].rotor){ // v103: винт отдельно
+            try{
+                const _rc=MODELS.cars[modelName];
+                if(!carGeoCache[modelName+'R']){
+                    const _rg=new THREE.BufferGeometry();
+                    _rg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(_rc.rotor),3));
+                    _rg.computeVertexNormals(); _rg.userData.shared=true;
+                    carGeoCache[modelName+'R']={rotor:_rg};
+                }
+                const rm=new THREE.Mesh(carGeoCache[modelName+'R'].rotor,(typeof rotorMat!='undefined')?rotorMat:detailDarkMat);
+                const _hb=_rc.hub||[0,0,0];
+                rm.position.set(_hb[0]*0.67,_hb[1]*0.67,_hb[2]*0.67);
+                rm.scale.setScalar(0.67);
+                rm.userData.detail=true; rm.userData.rotor=true;
+                group.add(rm);try{const _rr=(modelName==='heli')?4.9:2.8;/*v112*/const _bg=new THREE.CircleGeometry(_rr,20);_bg.rotateX(-Math.PI/2);const _bm=new THREE.MeshBasicMaterial({color:0x11141a,transparent:true,opacity:0.1,side:THREE.DoubleSide,depthWrite:false});const _bd=new THREE.Mesh(_bg,_bm);_bd.position.set(_hb[0]*0.67,_hb[1]*0.67+0.05,_hb[2]*0.67);_bd.scale.setScalar(0.67);_bd.userData.detail=true;_bd.userData.blur=true;group.add(_bd);}catch(e){}/*v107*/
+            }catch(e){}
+        }
+        if((useDetail||modelName==='heli'||modelName==='heliLow'||modelName==='boatLow'||modelName==='shipLow')&&modelName&&modelName!=='old'&&MODELS.cars[modelName]){/*v105*/
             for(const m of buildDetailCarMeshes(modelName,paintHex)) group.add(m);
         }else{
             group.add(new THREE.Mesh(carBodyGeo,new THREE.MeshLambertMaterial({color:paintHex})));
@@ -7697,7 +7861,7 @@ function rebuildPlayerMesh(){
         for(const ch of playerCar.children){ if(ch.isMesh&&(ch.geometry===carBodyGeo||(ch.userData&&ch.userData.paint))&&ch.material&&ch.material.color){ hex=ch.material.color.getHex(); break; } }
         const _mc=(SAVE.inv.curCar&&SAVE.inv.curCar!=='old')?SAVE.inv.curCar:'coupe';
         const useD=detailedModels&&MODELS.cars[_mc];
-        swapCarVisual(playerCar,!!useD,useD?_mc:'old',hex);
+        swapCarVisual(playerCar,!!useD,(useD?_mc:(MODELS.cars[_mc]?_mc:'old')),hex); // v103: heliLow вместо old
         window.__skinCur=hex;
     }catch(e){}
 }
@@ -7706,7 +7870,7 @@ function applyCarDetail(){
         try{rebuildPlayerMesh();}catch(e){}
         for(const p2 of policeCars){ if(!p2||!p2.car) continue;
             for(const ch of p2.car.children){ if(ch.type==='Group') ch.scale.setScalar(detailedModels?0.45:0.671); } }
-        const models=Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow') // v102;
+        const models=Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow'&&n!=='boat'&&n!=='boatLow'&&n!=='ship'&&n!=='shipLow')/*v104*/ // v102;
         for(const p of policeCars){
             if(!p||!p.car) continue;
             let hex=0xc62828;
