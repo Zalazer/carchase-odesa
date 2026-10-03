@@ -80,7 +80,7 @@ const DIST_MIN_X = OSM_DATA.bounds.minX, DIST_MAX_X = OSM_DATA.bounds.maxX;
 const DIST_MIN_Z = OSM_DATA.bounds.minZ, DIST_MAX_Z = OSM_DATA.bounds.maxZ;
 
 const TRAFFIC_COUNT = 130;
-const CHECKPOINT_COUNT = 12;
+const CHECKPOINT_COUNT = 10;
 
 const CAR_SCALE = 0.51;
 const PLAYER_RADIUS = 1.75;
@@ -94,9 +94,17 @@ const BODY_RADIUS = 0.9;
 
 // Потоковая подгрузка мира чанками вокруг игрока (~2 чанка; край скрыт туманом)
 const CHUNK_SIZE = 150;
+/* P4: профиль производительности. Принудительно: добавьте к адресу ?perf=low или ?perf=high */
+const __pfQ=(function(){ try{ return new URLSearchParams(location.search).get('perf'); }catch(e){ return null; } })();
+const __pfUA=navigator.userAgent||'';
+const __pfMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(__pfUA)||(navigator.maxTouchPoints>1&&/Macintosh/.test(__pfUA));
+const PERF_LOW=(__pfQ==='low')?true:((__pfQ==='high')?false:(__pfMobile||(navigator.hardwareConcurrency||4)<=2||(navigator.deviceMemory||4)<=2));
+const LOAD_R2=PERF_LOW?4:5;                     // 5 = 21 чанк (как было), 4 = 13 чанков (без дальних диагоналей)
+const CAR_MODELS_PER_CHUNK=PERF_LOW?2:3;        // сколько РАЗНЫХ детальных моделей машин на чанк (было 6; каждая = 2 draw call x 2 набора)
 const LOAD_RADIUS = 2;    // чанков вокруг игрока держим прогруженными
 const UNLOAD_RADIUS = 3;  // гистерезис — выгружаем только за этой границей
 
+function withinSelectedDistrict(x,z,margin){ try{ var dn=null; try{ dn=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){} if(!dn) return true; var dd=null; try{ dd=(OSM_DATA.districts||[]).find(function(d){ return d.name===dn||(d.name||'').replace(' район','')===dn; }); }catch(e){} if(!dd||!dd.p||!dd.p.length) return true; for(var ri=0;ri<dd.p.length;ri++){ if(inFlatPoly(x,z,dd.p[ri])) return true; } return false; }catch(e){ return true; } }
 function withinDistrict(x, z, margin){
     margin = margin || 0;
     return x > DIST_MIN_X+margin && x < DIST_MAX_X-margin &&
@@ -261,8 +269,9 @@ await __tick(12,'Мости');
 
 function bridgeDeckYAt(bridge, x, z){
     const s = closestS(bridge.path, x, z);
+    const pp = samplePath(bridge.path, s, false);
     const t = bridge.path.total>0 ? s/bridge.path.total : 0;
-    return getTerrainY(x,z) + archProfile(t)*BRIDGE_RISE + ROAD_HEIGHT_OFFSET;
+    return getTerrainY(pp.x,pp.z) + archProfile(t)*(bridge.rise||BRIDGE_RISE) + ROAD_HEIGHT_OFFSET;
 }
 
 const STAIRS_DRIVE=(OSM_DATA.stairs||[]).filter(f=>Math.min(f.w0,f.w1)>2.6).map(f=>({ax:f.ax,az:f.az,bx:f.bx,bz:f.bz,hw:Math.max(f.w0,f.w1)/2,topH:(f.topH!==undefined)?f.topH:getTerrainY(f.ax,f.az),botH:(f.botH!==undefined)?f.botH:getTerrainY(f.bx,f.bz)}));
@@ -355,7 +364,7 @@ try{
     // дымке, а не хлопала прямо на виду
     scene.fog = new THREE.Fog(0x87a6bd, 130, CHUNK_SIZE*(LOAD_RADIUS+0.4));
     camera = new THREE.PerspectiveCamera(65, innerWidth/innerHeight, 0.5, 1600);
-    renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance', logarithmicDepthBuffer:false });
+    renderer = new THREE.WebGLRenderer({ antialias:!PERF_LOW, powerPreference:'high-performance', logarithmicDepthBuffer:false });
     renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
     renderer.setSize(innerWidth, innerHeight);
     renderer.shadowMap.enabled = false;
@@ -547,6 +556,13 @@ function queryStreetsBox(minX,maxX,minZ,maxZ){
     }
     return out;
 }
+// P2: улицы, чьи сегменты попадают в прямоугольник. Берём из готовой сетки streetGrid вместо перебора всех 21 530
+// улиц; сортировка по _idx сохраняет прежний порядок обхода (выбор парковочных мест зависит от порядка).
+function chunkStreets(minX,maxX,minZ,maxZ){
+    const a=queryStreetsBox(minX,maxX,minZ,maxZ);
+    a.sort((p,q)=>p._idx-q._idx);
+    return a;
+}
 const TRAFFIC_MIN_LEN = 30;
 const TRAFFIC_STREETS = DRIVABLE_STREETS.filter(s=>s.path.total>=TRAFFIC_MIN_LEN);
 if(!TRAFFIC_STREETS.length) TRAFFIC_STREETS.push(...DRIVABLE_STREETS);
@@ -570,6 +586,30 @@ function findClearSpawnWeighted(radius, maxTries){
     return null;
 }
 const streetNodeCache=new Map();
+function bridgeCommitAhead(street,s,dir){
+    try{
+        if(!street||street.bridge) return false;
+        const rem=dir>0?street.path.total-s:s;
+        if(rem>15||rem<0) return false;
+        const end=dir>0?1:0;
+        const L=streetLinks(street,end);
+        for(const e of L){ if(e.st&&e.st.bridge) return true; }
+    }catch(e){}
+    return false;
+}
+function bridgeAtGrade(c,x,z){
+    try{
+        if(!c||!c.bridge) return true;
+        if(typeof BRIDGES==='undefined'||!BRIDGES) return false;
+        for(const bb of BRIDGES){
+            if(bb.roadIdx!==c._idx) continue;
+            const bs=closestS(bb.path,x,z);
+            const pp=samplePath(bb.path,bs,false);
+            return Math.abs(bridgeDeckYAt(bb,pp.x,pp.z)-getTerrainY(x,z))<2.5;
+        }
+    }catch(e){}
+    return false;
+}
 function streetLinks(st, end){
     const key=st._idx+':'+end;
     let L=streetNodeCache.get(key);
@@ -599,7 +639,7 @@ function streetLinks(st, end){
     // v26/v35: стыки-Т (тот же кандидат из индекса 12м)
     {
         const d=distanceToPath(c.path,pe.x,pe.z);
-        if(!c.bridge&&d<=10) {
+        if((!c.bridge||bridgeAtGrade(c,pe.x,pe.z))&&d<=10) {
         const s=closestS(c.path,pe.x,pe.z);
         if(s<2||s>c.path.total-2) continue;
         const pp=samplePath(c.path,s,false);
@@ -785,7 +825,7 @@ await __tick(48,'Арки');
             for(let e=0;e<outer.length;e++){
                 const c=outer[e], d=outer[(e+1)%outer.length];
                 const hit=segSegInt(ax,az,bx,bz,c[0],c[1],d[0],d[1]);
-                if(hit) gaps.push({x:hit.x,z:hit.z,w:w,dx:dx,dz:dz,pi:pi});
+                if(hit){let exx=d[0]-c[0],ezz=d[1]-c[1];const eL=Math.hypot(exx,ezz)||1e-9;let enx=ezz/eL,enz=-exx/eL;const c0=polyCentroid2(outer);if(enx*(c0[0]-hit.x)+enz*(c0[1]-hit.z)<0){enx=-enx;enz=-enz;}gaps.push({x:hit.x,z:hit.z,w:w,dx:dx,dz:dz,pi:pi,nx:enx,nz:enz});}
             }
         }
         if(!gaps.length) continue;
@@ -794,7 +834,7 @@ await __tick(48,'Арки');
             let found=null;
             for(const hh of ug){ if(Math.hypot(g.x-hh.x,g.z-hh.z)<2.2){ found=hh; break; } }
             if(found){ found.w=Math.max(found.w,g.w); }
-            else ug.push({x:g.x,z:g.z,w:g.w,dx:g.dx,dz:g.dz,pi:g.pi});
+            else ug.push({x:g.x,z:g.z,w:g.w,dx:g.dx,dz:g.dz,pi:g.pi,nx:g.nx,nz:g.nz});
         }
         const cc=polyCentroid2(outer);
         const ccx=cc[0], ccz=cc[1];
@@ -838,7 +878,7 @@ await __tick(48,'Арки');
                         const g=arr[arr.length-1];
                         let vx=g.dx, vz=g.dz;
                         const toCx=ccx-g.x, toCz=ccz-g.z;
-                        if(vx*toCx+vz*toCz<0){ vx=-vx; vz=-vz; }
+                        if(vx*toCx+vz*toCz<0){ vx=-vx; vz=-vz; }if(g.nx!==undefined&&Math.abs(g.nx*vx+g.nz*vz)<0.90){ vx=-g.nx; vz=-g.nz; }
                         let ex=null;
                         for(let e=0;e<outer.length;e++){
                             const c=outer[e], d=outer[(e+1)%outer.length];
@@ -852,7 +892,7 @@ await __tick(48,'Арки');
                     const g=arr[0];
                     let vx=g.dx, vz=g.dz;
                     const toCx=ccx-g.x, toCz=ccz-g.z;
-                    if(vx*toCx+vz*toCz<0){ vx=-vx; vz=-vz; }
+                    if(vx*toCx+vz*toCz<0){ vx=-vx; vz=-vz; }if(g.nx!==undefined&&Math.abs(g.nx*vx+g.nz*vz)<0.90){ vx=-g.nx; vz=-g.nz; }
                     let ex=null;
                     for(let e=0;e<outer.length;e++){
                         const c=outer[e], d=outer[(e+1)%outer.length];
@@ -874,7 +914,7 @@ await __tick(48,'Арки');
         for(const g of ug){
             let vx=g.dx, vz=g.dz;
             const toCx=ccx-g.x, toCz=ccz-g.z;
-            if(vx*toCx+vz*toCz<0){ vx=-vx; vz=-vz; }
+            if(vx*toCx+vz*toCz<0){ vx=-vx; vz=-vz; }if(g.nx!==undefined&&Math.abs(g.nx*vx+g.nz*vz)<0.90){ vx=-g.nx; vz=-g.nz; }
             let best=null;
             for(let e=0;e<inner.length;e++){
                 const c=inner[e], d=inner[(e+1)%inner.length];
@@ -934,7 +974,7 @@ function splitEdgeGaps(x1,z1,x2,z2,gaps){
         const proj=((g.x-x1)*dx+(g.z-z1)*dz)/(len*len);
         if(proj<-0.02||proj>1.02) continue;
         const px=x1+dx*Math.max(0,Math.min(1,proj)), pz=z1+dz*Math.max(0,Math.min(1,proj));
-        if(Math.hypot(g.x-px,g.z-pz)>1.2) continue;
+        if(Math.hypot(g.x-px,g.z-pz)>0.9) continue;
         const hw=(g.w/2+0.15)/len;
         segs.push([Math.max(0,proj-hw),Math.min(1,proj+hw)]);
     }
@@ -1115,6 +1155,12 @@ function addRoofShape(merger, poly, yTop, col, shape){
     }
     return true;
 }
+function streetNearMouth(x,z,dx,dz,w){
+    try{
+        for(let d=0.5;d<=9;d+=0.5){ if(tooCloseToAnyStreet(x+dx*d,z+dz*d,0.1,null)) return true; }
+    }catch(e){}
+    return false;
+}
 function buildSlotBuilding(merger, plaques, bi){
     const bData=OSM_DATA.buildings[bi];
     const rec=buildings[bi];
@@ -1126,7 +1172,8 @@ function buildSlotBuilding(merger, plaques, bi){
     const c=buildingColorFor(bData);
     const col=[c.r,c.g,c.b];
     const frameCol=[0.905,0.863,0.761];
-    const yTop=baseY+h, yBot=lowY-0.5, yArch=baseY+ARCH_H;
+    let yTop=baseY+h, yBot=lowY-0.5, yArch=baseY+ARCH_H;
+    try{ let _cx2=0,_ccz2=0; for(const _q of outer){ _ccx2+=_q[0]; _ccz2+=_q[1]; } _ccx2/=outer.length; _ccz2/=outer.length; const _cap2=bridgeCapY(_ccx2,_ccz2,baseY); if(_cap2!==null&&_cap2<yTop) yTop=_cap2; }catch(e){}
     const gaps=[];
     for(const ss of a.slots){ gaps.push({x:ss.x1,z:ss.z1,w:ss.w}); gaps.push({x:ss.x2,z:ss.z2,w:ss.w}); }
     for(let i=0;i<outer.length;i++){
@@ -1162,14 +1209,14 @@ function buildSlotBuilding(merger, plaques, bi){
         merger.add([ss.x1+px*hw,yC,ss.z1+pz*hw, ss.x1-px*hw,yC,ss.z1-pz*hw, ss.x2+px*hw,yC,ss.z2+pz*hw, ss.x2-px*hw,yC,ss.z2-pz*hw],[0,2,1,1,2,3],col);
 
         if(ss.dead){
-            addArchDeadWall(merger, ss.x2,ss.z2, dx,dz, hw, yF, yF+ARCH_H);
+            if(streetNearMouth(ss.x2,ss.z2,dx,dz,ss.w)) drawGradientDriveway(merger, ss.x2,ss.z2, dx,dz, px,pz,ss.w/2, yF, 9); else addArchDeadWall(merger, ss.x2,ss.z2, dx,dz, hw, yF, yF+ARCH_H);
         }else{
 
         }
         drawGradientDriveway(merger, ss.x1,ss.z1, -dx,-dz, px,pz,ss.w/2, yF, 9); // v80: не шире арки
         if(!ss.dead) drawGradientDriveway(merger, ss.x2,ss.z2, dx,dz, px,pz,ss.w/2, yF, 9); // v80: не шире арки
     }
-    addBuildingWindows(merger, bi, bData, outer, baseY);
+    addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY);
     if(bData.addr){
         const plaque=createAddressPlaque(bData,baseY,outer);
         if(plaque) plaques.push(plaque);
@@ -1187,7 +1234,8 @@ function buildArchBuilding(merger,plaques,bi){
     const c=buildingColorFor(bData);
     const col=[c.r,c.g,c.b];
     const frameCol=[0.905,0.863,0.761];
-    const yTop=baseY+h, yBot=lowY-0.5, yArch=baseY+ARCH_H;
+    let yTop=baseY+h, yBot=lowY-0.5, yArch=baseY+ARCH_H;
+    try{ let _cx2=0,_ccz2=0; for(const _q of outer){ _ccx2+=_q[0]; _ccz2+=_q[1]; } _ccx2/=outer.length; _ccz2/=outer.length; const _cap2=bridgeCapY(_ccx2,_ccz2,baseY); if(_cap2!==null&&_cap2<yTop) yTop=_cap2; }catch(e){}
     const ogaps=a.tunnels.map(tt=>({x:tt.x1,z:tt.z1,w:tt.w}));
     const n=outer.length;
     for(let i=0;i<n;i++){
@@ -1250,7 +1298,7 @@ function buildArchBuilding(merger,plaques,bi){
     // Крыша: единый кап с отверстием под внутренний двор (Shape с дыркой —
     // без швов и зубцов фан-триангуляции).
     addRoofCapHole(merger, outer, inner, yTop, col);
-    addBuildingWindows(merger, bi, bData, outer, baseY);
+    addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY);
     if(bData.addr){
         const plaque=createAddressPlaque(bData,baseY,outer);
         if(plaque) plaques.push(plaque);
@@ -1315,18 +1363,28 @@ await __tick(66,'Перехрестя');
         }
     }
     // Кластеризация: точки ближе 12м — один перекрёсток
+    const INTERSECTION_CAP=2500;   // P2: прежнее значение. Если в консоли появится предупреждение — поднимите и проверьте визуально
+    let _interDropped=0;
+    const _IC=24, _ig=new Map();   // сетка 24 м: хватает окна 3x3 для радиуса слияния 12 м даже с учётом сдвига центра кластера
     for(const r of raw){
         let found=null;
-        for(const c of INTERSECTIONS){
-            if(Math.hypot(c.x-r.x,c.z-r.z)<12){ found=c; break; }
+        const gx=Math.floor(r.x/_IC), gz=Math.floor(r.z/_IC);
+        search: for(let ax=-1;ax<=1;ax++){
+            for(let az=-1;az<=1;az++){
+                const arr=_ig.get((gx+ax)*100003+(gz+az)); if(!arr) continue;
+                for(const c of arr){ if(Math.hypot(c.x-r.x,c.z-r.z)<12){ found=c; break search; } }
+            }
         }
         if(found){
             found.x=(found.x+r.x)/2; found.z=(found.z+r.z)/2; found.n++;
         }else{
-            if(INTERSECTIONS.length>=2500) continue;
-            INTERSECTIONS.push({x:r.x,z:r.z,dx1:r.dx1,dz1:r.dz1,dx2:r.dx2,dz2:r.dz2,w1:r.w1,w2:r.w2,n:1});
+            if(INTERSECTIONS.length>=INTERSECTION_CAP){ _interDropped++; continue; }
+            const it={x:r.x,z:r.z,dx1:r.dx1,dz1:r.dz1,dx2:r.dx2,dz2:r.dz2,w1:r.w1,w2:r.w2,n:1};
+            INTERSECTIONS.push(it);
+            const kk=gx*100003+gz; let ar=_ig.get(kk); if(!ar){ ar=[]; _ig.set(kk,ar); } ar.push(it);
         }
     }
+    if(_interDropped) console.warn('[perf] INTERSECTIONS: достигнут кап '+INTERSECTION_CAP+', отброшено кандидатов: '+_interDropped);
     for(let i=0;i<INTERSECTIONS.length;i++){
         const [gx,gz]=chunkOf(INTERSECTIONS[i].x,INTERSECTIONS[i].z);
         bucketPush(interByChunk, chunkKeyOf(gx,gz), i);
@@ -1354,17 +1412,27 @@ function nearTreePoint(x,z,r){
     }
     return false;
 }
-function registerTreePoint(x,z){
+function registerTreePoint(x,z,ex){
     const i=TREE_POINTS.length;
-    TREE_POINTS.push({x,z});
+    TREE_POINTS.push(Object.assign({x,z},ex));
     const k=treeCellKey(Math.floor(x/TREE_CELL),Math.floor(z/TREE_CELL));
     let arr=TREE_GRID.get(k);
     if(!arr){ arr=[]; TREE_GRID.set(k,arr); }
     arr.push(i);
 }
 await __tick(72,'Дерева');
+(function plantRealTrees(){
+    try{
+        const ET=OSM_DATA.etre||[], SP=OSM_DATA.etsp||[];
+        for(const r of ET){
+            if(!r||r.length<2) continue;
+            const t=r[2]|0, si=r[3]|0;
+            registerTreePoint(r[0],r[1],{fir:(t===1)?1:0,rf:1,sp:(SP[si]||null)});
+        }
+    }catch(e){}
+})();
 (function computeTreePoints(){
-    const MAX_TREES = 2600;
+    const MAX_TREES = 4200;
     // Порядок вперемешку (шаг простым числом по индексу), чтобы кап
     // распределялся по ВСЕМУ городу, а не забивался первыми улицами центра.
     const nSt = STREETS.length;
@@ -1557,10 +1625,10 @@ const skyDome=(function(){
     return m;
     }catch(e){ return null; }
 })();
-{ const _tb=STREETS.find(s=>s._idx===1045);
+{ const _tb=STREETS.find(s=>{ try{ if(!s.bridge||s.cls!=='ped'||!s.points||s.points.length<2) return false; var _a=s.points[0],_e=s.points[s.points.length-1]; var _mx=(_a[0]+_e[0])/2,_mz=(_a[1]+_e[1])/2; var _dx=_mx+665,_dz=_mz+1383; if(_dx*_dx+_dz*_dz>1600) return false; if(!s.path||Math.abs(s.path.total-135)>25) return false; return true; }catch(_){ return false; } });
   if(_tb){ _tb.deckFlush=true;
     if(!BRIDGES.some(b=>b.roadIdx===STREETS.indexOf(_tb))){
-      BRIDGES.push({path:_tb.path,width:4,name:'Тещин міст',roadIdx:STREETS.indexOf(_tb),cls:'ped'});
+      BRIDGES.push({path:_tb.path,width:3,rise:7,name:'Тещин міст',roadIdx:STREETS.indexOf(_tb),cls:'ped'});
     } } }
 /*@XINLINE:rail_data*/
 const sleeperTex=(function(){
@@ -1689,6 +1757,26 @@ function stopPosterMat(){
     }catch(e){ return null; }
     return stopPosterM;
 }
+function stopModelGeo(){
+    try{
+        if(window.__stopGeo) return window.__stopGeo;
+        const M=MODELS.stop;
+        const pos=b64F32(M.p);
+        const ix=b64U16(M.i);
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+        g.setIndex(new THREE.BufferAttribute(ix,1));
+        g.computeVertexNormals();
+        window.__stopGeo=g; return g;
+    }catch(e){ return null; }
+}
+function stopModelMat(){
+    try{
+        if(window.__stopMat) return window.__stopMat;
+        window.__stopMat=new THREE.MeshLambertMaterial({color:0x2e3238,side:THREE.DoubleSide});
+        return window.__stopMat;
+    }catch(e){ return null; }
+}
 function loadChunkStops(cx,cz,chunkKey){
     try{ initStopsBuckets(); }catch(e){} // v102: лениво, т.к. STOP_POINTS ниже по файлу
     const idxList=stopsByChunk.get(chunkKey);
@@ -1720,12 +1808,7 @@ function loadChunkStops(cx,cz,chunkKey){
             g.add(m);
             return m;
         };
-        for(const px of [-1.45,1.45]){ add(stopPostG,stopFrameM,px,0,0.72); add(stopPostG,stopFrameM,px,0,-0.72); }
-        add(stopRoofG,stopRoofM,0,0,0);
-        add(stopBackG,stopGlassM,0,0,0);
-        const sl=add(stopSideG,stopGlassM,-1.47,0,0), sr=add(stopSideG,stopGlassM,1.47,0,0);
-        add(stopBenchG,stopBenchM,0,0,0);
-        add(stopLegG,stopFrameM,-0.9,0,0); add(stopLegG,stopFrameM,0.9,0,0);
+        try{ const _sgeo=stopModelGeo(), _smat=stopModelMat(); if(_sgeo&&_smat){ const _smm=new THREE.Mesh(_sgeo,_smat); _smm.position.set(0,0,0); g.add(_smm); } }catch(e){}
         add(stopPoleG,stopFrameM,1.75,0,0.9);
         add(stopSignG,stopSignM,1.75,2.75,0.9);
         const pm=stopPosterMat();
@@ -1734,7 +1817,7 @@ function loadChunkStops(cx,cz,chunkKey){
         g.rotation.y=face;
         group.add(g);
         try{
-            destructibles.push({kind:'stop',mesh:g,x:s.x,z:s.z,y:y,radius:1.6,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey});
+            destructibles.push({kind:'stop',mesh:g,x:s.x,z:s.z,y:y,radius:2.2,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey});
         }catch(e){}
     }
     return group.children.length?group:null;
@@ -2021,12 +2104,29 @@ function circleHitsBuilding(position, radius, allowMouth){
     return false;
 }
 
+function deckLevelAt(x,z,y){
+    try{
+        const cell=brGrid().get(Math.floor(x/200)*100000+Math.floor(z/200));
+        if(!cell) return null;
+        for(const br of cell){
+            const hw=Math.max(br.width||6,6)/2+1.0;
+            if(distanceToPath(br.path,x,z)>hw) continue;
+            const dy=bridgeDeckYAt(br,x,z);
+            if(Math.abs(y-dy)<2.0) return dy;
+        }
+    }catch(e){}
+    return null;
+}
 function moveWithBuildingCollision(object, dx, dz, radius){
     const oldX=object.position.x, oldZ=object.position.z;
     const mx=oldX+dx/2, mz=oldZ+dz/2;
-    if(circleHitsBuilding({x:mx,z:mz},radius*0.7)) return false;
+    try{ if(deckLevelAt(mx,mz,object.position.y)!==null){ object.position.x+=dx; object.position.z+=dz; return true; } }catch(e){}
+    if(circleHitsBuilding({x:mx,z:mz},radius*0.7)){
+        try{ var _bt1=buildingTopAt(mx,mz); if(!(_bt1>-1e8&&object.position.y>_bt1+1.0)) return false; }catch(e){ return false; }
+    }
     object.position.x += dx; object.position.z += dz;
     if(circleHitsBuilding(object.position, radius, true)){
+        try{ var _bt2=buildingTopAt(object.position.x,object.position.z); if(_bt2>-1e8&&object.position.y>_bt2+1.0) return true; }catch(e){}
         object.position.x=oldX; object.position.z=oldZ;
         return false;
     }
@@ -2220,9 +2320,34 @@ function addFacadeDetails(merger, bData, pts, baseY){
 // Окна по одному ребру с аккуратным обходом арочных проёмов: окно
 // пропускается, если по горизонтали попадает в проём, а по вертикали —
 // ниже верха арки. gaps: [{x,z,w}].
-function addWindowsStrip(merger, bData, rng, state, x1,z1,x2,z2, nx,nz, baseY, gaps, cap){
+function winBudget(){
+    try{
+        var q=SAVE&&SAVE.settings?SAVE.settings.quality:2;
+        return (q===0||q===1)?300:650;
+    }catch(e){ return 140; }
+}
+function assignGapsToEdges(pts,gaps){
+    const per=[];
+    for(let i=0;i<pts.length;i++) per.push([]);
+    for(const g of gaps||[]){
+        let best=-1, bd=1e9;
+        for(let i=0;i<pts.length;i++){
+            const p1=pts[i], p2=pts[(i+1)%pts.length];
+            const dx=p2[0]-p1[0], dz=p2[1]-p1[1];
+            const L=Math.hypot(dx,dz)||1e-9;
+            const proj=((g.x-p1[0])*dx+(g.z-p1[1])*dz)/(L*L);
+            if(proj<-0.05||proj>1.05) continue;
+            const px=p1[0]+dx*Math.max(0,Math.min(1,proj)), pz=p1[1]+dz*Math.max(0,Math.min(1,proj));
+            const dd=Math.hypot(g.x-px,g.z-pz);
+            if(dd<bd){ bd=dd; best=i; }
+        }
+        if(best>=0&&bd<=1.5) per[best].push(g);
+    }
+    return per;
+}
+function addWindowsStrip(merger,bData,rng,state,x1,z1,x2,z2,nx,nz,baseY,gaps){
     const L=Math.hypot(x2-x1,z2-z1);
-    if(!(L>=4)) return;
+    if(!(L>=1.6)) return;
     const dx=(x2-x1)/L, dz=(z2-z1)/L;
     const h=bData.h||9;
     let nF=bData.lvl?Math.round(bData.lvl):Math.max(1,Math.round(h/3));
@@ -2235,18 +2360,18 @@ function addWindowsStrip(merger, bData, rng, state, x1,z1,x2,z2, nx,nz, baseY, g
         if(Math.hypot(g.x-pgx,g.z-pgz)>1.4) continue;
         rel.push({d:dg, hw:g.w/2});
     }
-    let cols=Math.floor((L-2)/2.8);
-    cols=Math.max(1,Math.min(cols,Math.floor(cap/Math.max(1,nF))));
+    let cols=Math.floor((L-1.0)/2.8);
+    cols=Math.max(1,Math.min(cols,60));
     const rowW=cols*2.8;
     const start=(L-rowW)/2+1.4;
     const winW=1.3;
     const yArchTop=baseY+ARCH_H+0.35;
-    for(let f=0;f<nF && state.n<state.max;f++){
+    for(let f=0;f<nF;f++){
         const yc=baseY+f*fh+Math.max(1.5,fh*0.55);
         if(yc>baseY+h-0.8) continue;
         const winH=Math.min(1.5,fh*0.55);
         const y0=yc-winH/2;
-        for(let ci=0;ci<cols && state.n<state.max;ci++){
+        for(let ci=0;ci<cols;ci++){
             const d=start+ci*2.8;
             let skip=false;
             if(y0<yArchTop){
@@ -2265,10 +2390,11 @@ function addWindowsStrip(merger, bData, rng, state, x1,z1,x2,z2, nx,nz, baseY, g
         }
     }
 }
+
 // Окна на ВСЕХ наружных фасадах + внутри двора-колодца (если есть).
 function addBuildingWindows(merger, bi, bData, pts, baseY){
     const rng=seededRandom(hashSeed((bData.id||'B')+'w'));
-    const state={n:0,max:110};
+    const state={n:0,max:winBudget()};
     let cx=0,cz=0;
     for(const p of pts){ cx+=p[0]; cz+=p[1]; }
     cx/=pts.length; cz/=pts.length;
@@ -2279,31 +2405,42 @@ function addBuildingWindows(merger, bi, bData, pts, baseY){
         if(a.mouths) for(const m of a.mouths) gaps.push({x:m[0],z:m[1],w:m[2]});
         if(a.slots) for(const ss of a.slots){ gaps.push({x:ss.x1,z:ss.z1,w:ss.w}); gaps.push({x:ss.x2,z:ss.z2,w:ss.w}); }
     }
-    for(let i=0;i<pts.length && state.n<state.max;i++){
+    const eGaps=assignGapsToEdges(pts,gaps);
+    const order=[];
+    for(let i=0;i<pts.length;i++) order.push(i);
+    order.sort((p,q)=>((eGaps[q].length>0)-(eGaps[p].length>0)));
+    for(const i of order){
+        if(state.n>=state.max) break;
         const p1=pts[i], p2=pts[(i+1)%pts.length];
         const L=Math.hypot(p2[0]-p1[0],p2[1]-p1[1]);
-        if(L<4) continue;
+        if(L<1.6) continue;
         let nx=(p2[1]-p1[1])/L, nz=-(p2[0]-p1[0])/L;
         const mx=(p1[0]+p2[0])/2, mz=(p1[1]+p2[1])/2;
         if(nx*(mx-cx)+nz*(mz-cz)<0){ nx=-nx; nz=-nz; }
-        addWindowsStrip(merger,bData,rng,state,p1[0],p1[1],p2[0],p2[1],nx,nz,baseY,gaps,40);
+        addWindowsStrip(merger,bData,rng,state,p1[0],p1[1],p2[0],p2[1],nx,nz,baseY,eGaps[i]);
     }
     if(a&&a.inner){
         let ccx=0,ccz=0;
         for(const p of a.inner){ ccx+=p[0]; ccz+=p[1]; }
         ccx/=a.inner.length; ccz/=a.inner.length;
         const igaps=a.tunnels.map(tt=>({x:tt.x2,z:tt.z2,w:tt.w}));
-        for(let i=0;i<a.inner.length && state.n<state.max;i++){
+        const ieGaps=assignGapsToEdges(a.inner,igaps);
+        const order2=[];
+        for(let i=0;i<a.inner.length;i++) order2.push(i);
+        order2.sort((p,q)=>((ieGaps[q].length>0)-(ieGaps[p].length>0)));
+        for(const i of order2){
+            if(state.n>=state.max) break;
             const p1=a.inner[i], p2=a.inner[(i+1)%a.inner.length];
             const L=Math.hypot(p2[0]-p1[0],p2[1]-p1[1]);
-            if(L<4) continue;
+            if(L<1.6) continue;
             let nx=(p2[1]-p1[1])/L, nz=-(p2[0]-p1[0])/L;
             const mx=(p1[0]+p2[0])/2, mz=(p1[1]+p2[1])/2;
             if(nx*(ccx-mx)+nz*(ccz-mz)<0){ nx=-nx; nz=-nz; }
-            addWindowsStrip(merger,bData,rng,state,p1[0],p1[1],p2[0],p2[1],nx,nz,baseY,igaps,32);
+            addWindowsStrip(merger,bData,rng,state,p1[0],p1[1],p2[0],p2[1],nx,nz,baseY,ieGaps[i]);
         }
     }
 }
+
 
 // v88: упрощение контура (Дуглас-Пекер) — меньше точек в триангуляции крыши
 function simplifyPoly(pts, tol){
@@ -2329,6 +2466,22 @@ function simplifyPoly(pts, tol){
     for(let i=0;i<n-1;i++) if(keep[i]) out.push(ring[i]);
     return out.length>=3?out:pts;
 }
+function bridgeCapY(cx,cz,baseY){
+    try{
+        const cell=brGrid().get(Math.floor(cx/200)*100000+Math.floor(cz/200));
+        if(!cell) return null;
+        let cap=null;
+        for(const br of cell){
+            const hw=Math.max(br.width||6,6)/2+1.5;
+            if(distanceToPath(br.path,cx,cz)>hw) continue;
+            const dy=bridgeDeckYAt(br,cx,cz);
+            if(dy-baseY<4.0) continue;
+            const c=Math.max(dy-1.2,baseY+3.6);
+            if(cap===null||c<cap) cap=c;
+        }
+        return cap;
+    }catch(e){ return null; }
+}
 function buildOneBuilding(merger, plaques, bi){
         const _ad=archData.get(bi);
         if(_ad&&_ad.inner){
@@ -2349,7 +2502,7 @@ function buildOneBuilding(merger, plaques, bi){
         // v88: ручная экструзия вместо ExtrudeGeometry (триангуляция только крыши, стены — квады)
         const c = buildingColorFor(bData);
         const col = [c.r,c.g,c.b];
-        const topY = baseY + bData.h;
+        let topY = baseY + bData.h;
         let epts = pts;
         try{ epts = simplifyPoly(pts, 0.35); }catch(e){}
         if(!epts || epts.length < 3) epts = pts;
@@ -2358,6 +2511,7 @@ function buildOneBuilding(merger, plaques, bi){
             let ccx=0, ccz=0;
             for(const q of epts){ ccx+=q[0]; ccz+=q[1]; }
             ccx/=n; ccz/=n;
+            try{ const _cap=bridgeCapY(ccx,ccz,baseY); if(_cap!==null&&_cap<topY) topY=_cap; }catch(e){}
             const wVerts=[];
             for(let i=0;i<n;i++){
                 const p1=epts[i], p2=epts[(i+1)%n];
@@ -2390,7 +2544,7 @@ function buildOneBuilding(merger, plaques, bi){
                 merger.add(Array.from(rp), Array.from(ri2), col);
             }
         }
-        if(bData.roof) addRoofShape(merger, pts, baseY+bData.h, col, bData.roof);
+        if(bData.roof) addRoofShape(merger, pts, topY, col, bData.roof);
 
         // ЦОКОЛЬ: на реальном рельефе фундамент здания мог "выходить"
         // из земли не всеми углами — тянем стену вниз до нижней точки
@@ -2412,7 +2566,7 @@ function buildOneBuilding(merger, plaques, bi){
 
         // Тяги/карниз — только обычным домам; окна — всем (с обходом арок).
         if(!_ad2) addFacadeDetails(merger, bData, pts, baseY);
-        addBuildingWindows(merger, bi, bData, pts, baseY);
+        addBuildingWindows(merger, bi, (topY<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,topY-baseY)}):bData), pts, baseY);
 
         if(bData.addr){
             const plaque = createAddressPlaque(bData, baseY, pts);
@@ -2457,8 +2611,9 @@ function processBuildJobs(budgetMs){
         }catch(e){}
         buildJobs.delete(job.key);
         if(!job.group.children.length){
-            try{ scene.remove(job.group); }catch(e){}
-            try{ loadedChunks.delete(job.key); }catch(e){}
+            // P1: раньше здесь делался loadedChunks.delete(job.key) — чанк оставался в сцене, но считался
+            // незагруженным и строился заново каждые 0.35 с (дубли геометрии). Теперь убираем только пустую группу зданий.
+            try{ if(job.group.parent) job.group.parent.remove(job.group); }catch(e){}
         }
         if((performance.now()-t0)>budget) return;
     }
@@ -2544,6 +2699,9 @@ function solidBuildingAt(x,z){
     }catch(e){ return false; }
 }
 // v80: сужение к ширине арки: у устья не шире проема+0.2, плавно к норме за 10м
+function narrowNearEnd(s,total){
+    try{ return Math.min(s,total-s)<12; }catch(e){ return true; }
+}
 function archNarrowHW(x,z,hw){
     try{
         const cands=queryGrid(x,z,14);
@@ -2664,7 +2822,7 @@ function addRoadRibbonClipped(merger, street, elevate, x0,x1,z0,z1, lift){
         }
         hw*=_msc;
         // v80: дорога к арке не шире самой арки
-        hw=Math.min(hw, archNarrowHWm(p.x,p.z,hw,pc)); // v86: мемоизировано
+        if(narrowNearEnd(s,path.total)) hw=Math.min(hw, archNarrowHWm(p.x,p.z,hw,pc)); // v86: мемоизировано
         const lx=p.x-rx*hw, lz=p.z-rz*hw;
         const rxp=p.x+rx*hw, rzp=p.z+rz*hw;
         let ly = (elevate ? elevate(lx,lz) : getRoadY(lx,lz)) + liftY;
@@ -2755,7 +2913,7 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW)
             const _mt=_miter(i);
             const rx=_mt[0], rz=_mt[1], _msc=_mt[2];
             // v80: у арок тротуар идет по суженной дороге
-            const _eWn=archNarrowHWm(p.x,p.z,effW,pc); // v86: мемоизировано
+            const _eWn=narrowNearEnd(s,path.total)?archNarrowHWm(p.x,p.z,effW,pc):effW; // v86: мемоизировано
             const inOff = side*(_eWn/2+gap)*_msc, outOff = side*(_eWn/2+gap+swW)*_msc;
             const ax=p.x+rx*inOff, az=p.z+rz*inOff;
             const bx=p.x+rx*outOff, bz=p.z+rz*outOff;
@@ -2927,7 +3085,10 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
                 if(midX<x0||midX>=x1||midZ<z0||midZ>=z1) continue;
                 // v79: квад целиком не дропаем (это и давало просветы) — markClip обрежет концы по границе
                 const ra=-pa.tz, rza=pa.tx, rb=-pb.tz, rzb=pb.tx;
-                // v80: у арок линииif(mn==='boat'){c.fillStyle='#eef2f7';c.beginPath();c.moveTo(4,29);c.lineTo(46,25);c.lineTo(59,29);c.lineTo(50,36);c.lineTo(10,37);c.closePath();c.fill();c.fillStyle='#c62828';c.fillRect(4,29,50,2);c.fillStyle='#263038';c.fillRect(30,19,12,6);c.fillStyle='rgba(159,208,255,0.85)';c.fillRect(32,20,8,3);c.fillStyle='#111';c.fillRect(3,26,5,9);c.fillRect(1,34,7,2);c.strokeStyle='rgba(255,255,255,0.7)';c.lineWidth=1;c.beginPath();c.moveTo(2,33);c.lineTo(12,33);c.moveTo(0,36);c.lineTo(9,36);c.stroke();c.fillStyle='rgba(255,255,255,0.5)';c.fillRect(2,40,60,2);return;}/*v113*/5));
+                // v80: у арок линии сужаем до ширины проёма (восстановлено: строка была склеена с посторонним фрагментом)
+                const _sg=perpOffset<0?-1:1;
+                const _oA=(perpOffset===0)?0:(narrowNearEnd(sa,path.total)?_sg*archNarrowHWm(pa.x,pa.z,Math.abs(perpOffset),pc):_sg*Math.abs(perpOffset));
+                const _oB=(perpOffset===0)?0:(narrowNearEnd(sb,path.total)?_sg*archNarrowHWm(pb.x,pb.z,Math.abs(perpOffset),pc):_sg*Math.abs(perpOffset));
                 let ax=pa.x+ra*_oA, az=pa.z+rza*_oA;
                 let bx=pb.x+rb*_oB, bz=pb.z+rzb*_oB;
                 const _mc=markClip(street,ax,az,bx,bz,pc); // v86: мемоизировано
@@ -2951,8 +3112,25 @@ function addMarkingsClipped(merger, street, x0,x1,z0,z1, elevate){
     }
 }
 
+// P2: STREETS.indexOf(street) был O(21 530) и вызывался для каждой мостовой улицы в каждом чанке
+let __brByRoad=null, __brByRoadN=-1;
+function bridgeIdxByRoad(ri){
+    if(!__brByRoad||__brByRoadN!==BRIDGES.length){
+        __brByRoad=new Map();
+        for(let i=0;i<BRIDGES.length;i++){ if(!__brByRoad.has(BRIDGES[i].roadIdx)) __brByRoad.set(BRIDGES[i].roadIdx,i); }
+        __brByRoadN=BRIDGES.length;
+    }
+    const v=__brByRoad.get(ri); return v===undefined?-1:v;
+}
 const PED_COVERED_BY_STAIRS=new Set([3835,3738,3739,3740,3741,3742,3743,3744,3745,3746,3747,3748,3749,3750,3751,3752,3753,3754,3755,3756,3757]); // v26: дорожку закрывает лестница-объект
+// P1: шаг roads — самый тяжёлый (в замере ~65 мс в среднем, до 230 мс на чанк). Делаем из него генератор:
+// очередь выполняет его кусками по одной улице. Старое имя оставлено как синхронная обёртка.
 function loadChunkRoads(cx,cz){
+    const g=loadChunkRoadsGen(cx,cz); let r;
+    do{ r=g.next(); }while(!r.done);
+    return r.value;
+}
+function* loadChunkRoadsGen(cx,cz){
     const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
     const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
     const margin = 60;
@@ -2968,11 +3146,12 @@ function loadChunkRoads(cx,cz){
     let any = false;
 
 
-    for(const street of STREETS){ try{ // v92
+    for(const street of chunkStreets(x0-margin,x1+margin,z0-margin,z1+margin)){ try{ // v92 (P2)
         const bb = street.bbox;
         if(bb.maxX < x0-margin || bb.minX > x1+margin) continue;
         if(bb.maxZ < z0-margin || bb.minZ > z1+margin) continue;
         if(PED_COVERED_BY_STAIRS.has(street._idx)) continue; // v26
+        yield; // P1: отдать управление очереди (один кусок = одна улица)
         if(street.bridge && street.cls==='ped'){
             // Дубль автомобильного моста (как на Греческой): отдельный узкий
             // пешеходный пролёт рядом с мостом не рисуем — у моста уже есть
@@ -2993,21 +3172,22 @@ function loadChunkRoads(cx,cz){
             targetMerger = mergerBridge;
             // Полотно — по удлинённому пути моста (съезды вынесены за зону
             // пересечения), ехать и рисовать надо по нему же, а не по короткому street.path.
-            const bi = BRIDGES.findIndex(b=>b.roadIdx===STREETS.indexOf(street));
+            const bi = bridgeIdxByRoad(street._idx);
             const br = bi>=0?BRIDGES[bi]:null;
             const bpath = br?br.path:street.path;
-            effStreet = {width:street.width, cls:street.cls, path:bpath, bridge:true};
+            effStreet = {width:street.width, cls:street.cls, path:bpath, bridge:true, oneWay:!!street.oneWay};
             elevateFn = (x,z)=>bridgeDeckYAt({path:bpath},x,z);
         }else if(street.bridge && street.cls==='ped'){
             targetMerger = mergerPedBridge;
             const brRef = { path: street.path };
-            const brIdx = BRIDGES.findIndex(b=>b.roadIdx===STREETS.indexOf(street));
+            const brIdx = bridgeIdxByRoad(street._idx);
             const brEntry = brIdx>=0?BRIDGES[brIdx]:null;
             elevateFn = (x,z)=>{
                 if(brEntry) return bridgeDeckYAt(brEntry,x,z);
                 const s = closestS(brRef.path,x,z);
+                const pp = samplePath(brRef.path, s, false);
                 const t = brRef.path.total>0 ? s/brRef.path.total : 0;
-                return getTerrainY(x,z) + archProfile(t)*PED_BRIDGE_RISE + ROAD_HEIGHT_OFFSET;
+                return getTerrainY(pp.x,pp.z) + archProfile(t)*PED_BRIDGE_RISE + ROAD_HEIGHT_OFFSET;
             };
         }else if(street.cls==='service'){
             targetMerger = mergerService;
@@ -3029,6 +3209,7 @@ function loadChunkRoads(cx,cz){
 
     const group = new THREE.Group();
     for(const m of [mergerMain,mergerService,mergerPed,mergerBridge,mergerPedBridge,mergerSidewalk,mergerPedEdge,mergerMark]){
+        yield; // P1
         const mesh = m.build();
         if(mesh){ mesh.renderOrder = (m===mergerMark)?2:(m===mergerSidewalk?1:1); group.add(mesh); }
     }
@@ -3047,7 +3228,8 @@ function loadChunkBridgeExtras(cx,cz){
         // Опоры под мостами не рисуем вообще: место нужно проезду, а пролёт
         // и так выше (BRIDGE_RISE) и длиннее за счёт вынесенных съездов.
         // Только перила — по кромке расширенного полотна (дорога + тротуары 1.2м).
-        const deckHalf = Math.max(br.width,6)/2 + 1.2;
+        var _brPed=false; try{ if(br.cls==='ped'||(br.roadIdx!==undefined&&STREETS[br.roadIdx]&&STREETS[br.roadIdx].cls==='ped')) _brPed=true; }catch(e){}
+        const deckHalf = _brPed?(br.width/2+0.4):(Math.max(br.width,6)/2 + 1.2);
         const steps = Math.max(2, Math.round(br.path.total/4));
         for(const side of [-1,1]){
             let prev=null;
@@ -3077,6 +3259,52 @@ function loadChunkBridgeExtras(cx,cz){
             }
         }
     }
+    try{
+        var _uv=[],_ui=[],_tv=[],_ti=[],_un=0,_tn=0;
+        for(const br2 of BRIDGES){
+            var _ip=false;
+            try{ if(br2.cls==='ped'||(br2.roadIdx!==undefined&&STREETS[br2.roadIdx]&&STREETS[br2.roadIdx].cls==='ped')) _ip=true; }catch(e){}
+            var _h2=_ip?(br2.width/2+0.4):(Math.max(br2.width,6)/2+1.2);
+            var _st2=Math.max(2,Math.round(br2.path.total/4));
+            var _pp=null;
+            for(var _j2=0;_j2<=_st2;_j2++){
+                var _s2=br2.path.total*_j2/_st2;
+                var _p2=samplePath(br2.path,_s2,false);
+                var _qx2=-_p2.tz,_qz2=_p2.tx;
+                var _y2=bridgeDeckYAt(br2,_p2.x,_p2.z);
+                if(_pp){
+                    var _mx2=(_pp.x+_p2.x)/2,_mz2=(_pp.z+_p2.z)/2;
+                    if(_mx2>=x0&&_mx2<x1&&_mz2>=z0&&_mz2<z1){
+                        _uv.push(_pp.x-_pp.rx*_h2,_pp.y-0.12,_pp.z-_pp.rz*_h2,_pp.x+_pp.rx*_h2,_pp.y-0.12,_pp.z+_pp.rz*_h2,_p2.x-_qx2*_h2,_y2-0.12,_p2.z-_qz2*_h2,_p2.x+_qx2*_h2,_y2-0.12,_p2.z+_qz2*_h2);
+                        _ui.push(_un,_un+2,_un+1,_un+1,_un+2,_un+3); _un+=4;
+                        if(_ip){
+                            _tv.push(_pp.x-_pp.rx*_h2,_pp.y+0.02,_pp.z-_pp.rz*_h2,_pp.x+_pp.rx*_h2,_pp.y+0.02,_pp.z+_pp.rz*_h2,_p2.x-_qx2*_h2,_y2+0.02,_p2.z-_qz2*_h2,_p2.x+_qx2*_h2,_y2+0.02,_p2.z+_qz2*_h2);
+                            _ti.push(_tn,_tn+2,_tn+1,_tn+1,_tn+2,_tn+3); _tn+=4;
+                        }
+                    }
+                }
+                _pp={x:_p2.x,z:_p2.z,y:_y2,rx:_qx2,rz:_qz2};
+            }
+        }
+        if(_un>0){
+            if(!window.__brUnderMat){ window.__brUnderMat=new THREE.MeshLambertMaterial({color:0x1e1e1e,side:THREE.DoubleSide}); }
+            var _ug=new THREE.BufferGeometry();
+            _ug.setAttribute('position',new THREE.Float32BufferAttribute(_uv,3));
+            _ug.setIndex(_ui);
+            _ug.computeVertexNormals();
+            var _um=new THREE.Mesh(_ug,window.__brUnderMat);
+            _um.frustumCulled=false; group.add(_um); any=true;
+        }
+        if(_tn>0){
+            if(!window.__brWalkMat){ window.__brWalkMat=new THREE.MeshLambertMaterial({color:0x84878c,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-4,polygonOffsetUnits:-4}); }
+            var _tg=new THREE.BufferGeometry();
+            _tg.setAttribute('position',new THREE.Float32BufferAttribute(_tv,3));
+            _tg.setIndex(_ti);
+            _tg.computeVertexNormals();
+            var _tm=new THREE.Mesh(_tg,window.__brWalkMat);
+            _tm.frustumCulled=false; group.add(_tm); any=true;
+        }
+    }catch(e){}
     return any ? group : null;
 }
 
@@ -3377,7 +3605,7 @@ const _imP = new THREE.Vector3(), _imQ = new THREE.Quaternion(), _imS = new THRE
 const _imE = new THREE.Euler();
 const _fT = new THREE.Matrix4(), _fR = new THREE.Matrix4(), _fS = new THREE.Matrix4();
 const _fB = new THREE.Matrix4(), _fTop = new THREE.Matrix4(), _fQ = new THREE.Quaternion();
-function treeParams(x,z){
+function treeParams(x,z,src){
     const trunkHeight=2.6+Math.random()*1.1;
     const mainR=1.9+Math.random()*0.4;
     const crownY=trunkHeight+1.5;
@@ -3388,7 +3616,7 @@ function treeParams(x,z){
         const r=mainR*0.62;
         lobes.push({dx:Math.cos(a)*r*0.7,dy:crownY+0.3+Math.random()*0.3,dz:Math.sin(a)*r*0.7,s:mainR*0.62});
     }
-    return {x,z,y:getTerrainY(x,z),trunkHeight,mainR,crownY,fol,lobes};
+    return {x,z,y:getTerrainY(x,z),trunkHeight,mainR,crownY,fol,lobes,fir:(src&&src.fir===1)?1:0,rf:(src&&src.rf===1)?1:0,sp:((src&&src.sp)||null)};
 }
 function treeBaseMatrices(tp){
     const out=[];
@@ -3560,7 +3788,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             if(tooCloseToAnyStreet(t.x,t.z,1.8,null)) continue;
             if(onRails(t.x,t.z,1.0)) continue;
             if(circleHitsBuilding({x:t.x,z:t.z},1.0)) continue;
-            treeList.push(treeParams(t.x,t.z));
+            treeList.push(treeParams(t.x,t.z,t));
         }
     }
 
@@ -3642,11 +3870,16 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
     else if(treeList.length){
         // v103: ели отдельно от шариков (каждая пятая)
         const _firOn=(typeof MODELS!=='undefined'&&MODELS.fir&&typeof detailedModels!=='undefined'&&!detailedModels);
+        let _needFir=_firOn, _fgOk=false;
+        try{ if(typeof MODELS!=='undefined'&&MODELS&&MODELS.fir){ _fgOk=true; } }catch(e){}
+        if(!_needFir){ try{ for(const _ft of treeList){ if(_ft.rf===1&&_ft.fir===1){ _needFir=true; break; } } }catch(e){} }
+        _needFir=_needFir&&_fgOk;
         const _norm=[], _firs=[];
-        if(_firOn){ try{ firGeos(); }catch(e){} }
+        if(_needFir){ try{ firGeos(); }catch(e){} }
         for(const tp of treeList){
             const _h=Math.abs(((tp.x*13+tp.z*7)|0)%5);
-            if(_firOn&&_h===0) _firs.push(tp); else _norm.push(tp);
+            const _wantFir=(tp.rf===1)?(tp.fir===1):(_h===0);
+            if(_needFir&&_wantFir) _firs.push(tp); else _norm.push(tp);
         }
         const trunkIM=new THREE.InstancedMesh(trunkGeoUnit,trunkMatShared,Math.max(1,_norm.length));
         const crownIM=new THREE.InstancedMesh(crownGeoUnit,crownMatShared,Math.max(4,_norm.length*4));
@@ -3852,7 +4085,7 @@ function buildingTopAt(x,z){
    const bld=buildings[idx];if(!bld)continue;
    if(x<bld.minX||x>bld.maxX||z<bld.minZ||z>bld.maxZ)continue;
    if(!pointInPolygon(x,z,bld.polygon))continue;
-   if(typeof archData!=='undefined'&&archData&&archData.get(idx))continue;
+   if(typeof archData!=='undefined'&&archData){const _ad=archData.get(idx);if(_ad){if(_ad.inner&&pointInPolygon(x,z,_ad.inner)){let _yy=-1e9;try{_yy=getTerrainY(x,z);}catch(e){}try{if(_ad.baseY!==undefined)_yy=_ad.baseY+YARD_LIFT;}catch(e){}if(_yy>top)top=_yy;continue;}}}
    let y=0;try{y=getTerrainY(x,z)+(bld.h||0);}catch(e){continue;}
    if(y>top)top=y;
   }
@@ -4689,6 +4922,7 @@ function pullOutTick(now){
         }
     }catch(e){}
 }
+const MOVER_NEAR2=130*130; // P3: едущие машины чанков дальше 130 м от игрока считаем упрощённо
 function updateChunkMovers(dt){
     const ppx=playerCar.position.x, ppz=playerCar.position.z;
     try{ const _now=performance.now()/1000;
@@ -4701,9 +4935,10 @@ function updateChunkMovers(dt){
         for(let ri=recs.length-1;ri>=0;ri--){
             const r=recs[ri];
             if(r.street.oneWay&&r.dir<0&&!r.uturn) r.dir=1;
+            const _dxp=r.x-ppx, _dzp=r.z-ppz, _far=(_dxp*_dxp+_dzp*_dzp)>MOVER_NEAR2; // P3
             // v84: тяжелые решения — каждый второй кадр (30Гц незаметно), движение — каждый кадр
             let _slow=r._slow;
-            if(((ri+frameNo)&1)===0||_slow===undefined){
+            if(((ri+frameNo)&(_far?7:1))===0||_slow===undefined){
               const _pp=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
               const _hd=Math.atan2(_pp.tx*r.dir,_pp.tz*r.dir);
               const _fx=Math.sin(_hd), _fz=Math.cos(_hd);
@@ -4753,7 +4988,7 @@ function updateChunkMovers(dt){
                 }
             }
             // v24: выбили на тротуар — останавливается
-            if(!isOnRoad(r.x,r.z)&&(r.convT===undefined||performance.now()/1000-r.convT>1.5)){
+            if((((ri+frameNo)%(_far?24:10))===0)&&!isOnRoad(r.x,r.z)&&(r.convT===undefined||performance.now()/1000-r.convT>1.5)){ // P3
                 const p0=samplePath(r.street.path,r.s,false);
                 const heading=Math.atan2(p0.tx*r.dir,p0.tz*r.dir);
                 const fx=Math.sin(heading), fz=Math.cos(heading);
@@ -4767,8 +5002,8 @@ function updateChunkMovers(dt){
                 recs.splice(ri,1);
                 continue;
             }
-            { let _qx=0,_qz=0;
-              const _qs=(ox,oz,cy,rad)=>{ if(Math.abs((r.y||0)-(cy||0))>2.5) return; const dx=r.x-ox,dz=r.z-oz; const q=dx*dx+dz*dz; if(q<rad*rad&&q>1e-6){ const d=Math.sqrt(q); _qx+=(dx/d)*(rad-d)*0.5; _qz+=(dz/d)*(rad-d)*0.5; } };
+            if(!_far&&((ri+frameNo)&1)===1){ let _qx=0,_qz=0; // P3
+              const _qs=(ox,oz,cy,rad)=>{ if(Math.abs((r.y||0)-(cy||0))>2.5) return; const dx=r.x-ox,dz=r.z-oz; const q=dx*dx+dz*dz; if(q<rad*rad&&q>1e-6){ const d=Math.sqrt(q); _qx+=(dx/d)*(rad-d)*0.9; _qz+=(dz/d)*(rad-d)*0.9; } };
               const _qc=chunkOf(r.x,r.z);
               for(let _ax=-1;_ax<=1;_ax++)for(let _az=-1;_az<=1;_az++){ const _pa=parkedByChunk.get(chunkKeyOf(_qc[0]+_ax,_qc[1]+_az)); if(_pa) for(const _cc of _pa){ if(_cc===r) continue; _qs(_cc.x,_cc.z,_cc.y,2.0); } }
               const _mr0=moversByChunk.get(chunkKeyOf(_qc[0],_qc[1])); if(_mr0) for(const _oo of _mr0){ if(_oo===r) continue; _qs(_oo.x,_oo.z,_oo.y,3.0); }
@@ -4818,12 +5053,26 @@ function hideInstance(bodyIM,darkIM,iid){
     bodyIM.setMatrixAt(iid,_pkM); bodyIM.instanceMatrix.needsUpdate=true;
     darkIM.setMatrixAt(iid,_pkM); darkIM.instanceMatrix.needsUpdate=true;
 }
+// P2: используем уже существующие корзины interByChunk / signalsByChunk / crossingsByChunk (радиусы < CHUNK_SIZE, хватает 3x3)
+function parkedPointBlocked(px,pz){
+    const c=chunkOf(px,pz);
+    for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+        const k=chunkKeyOf(c[0]+ax,c[1]+az);
+        const il=interByChunk.get(k);
+        if(il) for(const i of il){ const it=INTERSECTIONS[i]; if(Math.abs(it.x-px)>14||Math.abs(it.z-pz)>14) continue; if(Math.hypot(it.x-px,it.z-pz)<14) return true; }
+        const sl=signalsByChunk.get(k);
+        if(sl) for(const i of sl){ const sg=OSM_DATA.signals[i]; if(Math.abs(sg[0]-px)>12||Math.abs(sg[1]-pz)>12) continue; if(Math.hypot(sg[0]-px,sg[1]-pz)<12) return true; }
+        const cl=crossingsByChunk.get(k);
+        if(cl) for(const i of cl){ const cr=OSM_DATA.crossings[i]; if(Math.abs(cr.x-px)>8||Math.abs(cr.z-pz)>8) continue; if(Math.hypot(cr.x-px,cr.z-pz)<8) return true; }
+    }
+    return false;
+}
 function loadChunkParked(cx,cz,chunkKey){
     const group = new THREE.Group();
     const x0 = DIST_MIN_X+cx*CHUNK_SIZE, x1=x0+CHUNK_SIZE;
     const z0 = DIST_MIN_Z+cz*CHUNK_SIZE, z1=z0+CHUNK_SIZE;
     const spots=[];
-    for(const st of STREETS){
+    for(const st of chunkStreets(x0-40,x1+40,z0-40,z1+40)){ // P2
         if(st.cls!=='main'&&st.cls!=='service') continue;
         if(st.bridge) continue;
         const bb=st.bbox;
@@ -4851,19 +5100,7 @@ function loadChunkParked(cx,cz,chunkKey){
             if(onRails(px,pz,1.0)) continue;
             let bad=false;
             if(!onRoadCand){
-            for(const it of INTERSECTIONS){
-                if(Math.abs(it.x-px)>14||Math.abs(it.z-pz)>14) continue;
-                if(Math.hypot(it.x-px,it.z-pz)<14){bad=true;break;}
-            }
-            // У светофоров и переходов стоять запрещено
-            if(!bad) for(const sg of OSM_DATA.signals){
-                if(Math.abs(sg[0]-px)>12||Math.abs(sg[1]-pz)>12) continue;
-                if(Math.hypot(sg[0]-px,sg[1]-pz)<12){bad=true;break;}
-            }
-            if(!bad) for(const cr of OSM_DATA.crossings){
-                if(Math.abs(cr.x-px)>8||Math.abs(cr.z-pz)>8) continue;
-                if(Math.hypot(cr.x-px,cr.z-pz)<8){bad=true;break;}
-            }
+            bad=parkedPointBlocked(px,pz); // P2: было три полных перебора INTERSECTIONS / signals / crossings на каждое место
             } // v26: на дороге проверки стоянки не нужны — там едущий
             if(bad) continue;
             // Не в дереве/светофоре (они грузятся раньше в том же чанке)
@@ -4901,7 +5138,7 @@ function loadChunkParked(cx,cz,chunkKey){
     const detModels=useDetP?Object.keys(MODELS.cars).filter(n=>n!=='police'&&n!=='heli'&&n!=='heliLow'&&n!=='boat'&&n!=='boatLow'&&n!=='ship'&&n!=='shipLow')/*v104*/ /*v102*/:[];
     const detOff=detModels.length?Math.abs((cx*31+cz*17)|0)%detModels.length:0;
     const detSub=[];
-    for(let k=0;k<6&&k<detModels.length;k++) detSub.push(detModels[(detOff+k)%detModels.length]);
+    for(let k=0;k<CAR_MODELS_PER_CHUNK&&k<detModels.length;k++) detSub.push(detModels[(detOff+k)%detModels.length]); // P4 (было 6)
     const detIdx=(seed)=>{ if(!detSub.length) return -1; return (Math.abs((seed*2654435761)|0)+detOff)%detSub.length; };
     const DS=0.67;
     if(!useDetP){
@@ -5157,7 +5394,7 @@ function renderSplashLangs(){
     for(const pr of langs){
         const code=pr[0], label=pr[1];
         const b=document.createElement('button');
-        b.style.cssText='margin:0 3px 3px 0;padding:3px 5px;border-radius:8px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;border:2px solid '+(SAVE.settings.lang===code?'#ffd34d':'#5a4f8f')+';background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;';
+        b.style.cssText='margin:0 0 4px 0;padding:3px 5px;border-radius:8px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;min-height:24px;border:2px solid '+(SAVE.settings.lang===code?'#ffd34d':'#5a4f8f')+';background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;';
         try{
             const im=document.createElement('img');
             im.src=flagTex(code).image.toDataURL();
@@ -5415,6 +5652,10 @@ function loadChunkSigns(cx,cz,chunkKey){
 
 const loadedChunks = new Map(); // key -> THREE.Group
 
+// P1: чанк больше не строится целиком за один кадр. loadChunk только регистрирует чанк и
+// ставит его в очередь; processChunkJobs() строит по одной части (ground, roads, parked...) за шаг
+// в пределах бюджета миллисекунд, начиная с ближайшего к игроку чанка.
+const chunkJobs=new Map(); // key -> {key,cx,cz,group,i}
 function loadChunk(cx,cz){
     if(!chunkInRange(cx,cz)) return;
     const key = chunkKeyOf(cx,cz);
@@ -5422,26 +5663,62 @@ function loadChunk(cx,cz){
 
     const group = new THREE.Group();
     scene.add(group);
-
-    // v92: битая часть не гасит весь чанк; виновник пишется в window.__chunkErr
-    const tryPart=(label,fn)=>{ try{ return fn(); }catch(e){ try{ window.__chunkErr=window.__chunkErr||{}; const ks=Object.keys(window.__chunkErr); if(ks.length<40) window.__chunkErr[key+':'+label]=String((e&&e.message)||e); }catch(_){} return null; } };
-    const parts = [
-        tryPart('ground',()=>loadChunkGround(cx,cz)),
-        tryPart('buildings',()=>loadChunkBuildings(cx,cz)),
-        tryPart('roads',()=>loadChunkRoads(cx,cz)),
-        tryPart('bridgeExtras',()=>loadChunkBridgeExtras(cx,cz)),
-        tryPart('passages',()=>loadChunkPassages(cx,cz)),
-        tryPart('crossings',()=>loadChunkCrossings(cx,cz)),
-        tryPart('treesLights',()=>loadChunkTreesAndLights(cx,cz,key)),
-        tryPart('signs',()=>loadChunkSigns(cx,cz,key)),
-        tryPart('roadSigns',()=>loadChunkRoadSigns(cx,cz,key)),
-        tryPart('parked',()=>loadChunkParked(cx,cz,key)),
-        tryPart('rails',()=>loadChunkRails(cx,cz)),
-        tryPart('stops',()=>loadChunkStops(cx,cz,key)),tryPart('boats',()=>loadChunkBoats(cx,cz,key))/*v104*/
-    ];
-    for(const p of parts) if(p) group.add(p);
-
-    loadedChunks.set(key, group);
+    loadedChunks.set(key, group);            // регистрируем сразу — чтобы чанк не попал в очередь повторно
+    chunkJobs.set(key,{key,cx,cz,group,i:0});
+}
+// Порядок шагов такой же, как был в массиве parts (важно: treesLights раньше parked — parked читает destructibles)
+const CHUNK_STEPS=[
+    ['ground',       (cx,cz,key)=>loadChunkGround(cx,cz)],
+    ['buildings',    (cx,cz,key)=>loadChunkBuildings(cx,cz)],
+    ['roads',        (cx,cz,key)=>loadChunkRoadsGen(cx,cz)],   // генератор: режется на куски по улицам (см. P1-6..P1-8)
+    ['bridgeExtras', (cx,cz,key)=>loadChunkBridgeExtras(cx,cz)],
+    ['passages',     (cx,cz,key)=>loadChunkPassages(cx,cz)],
+    ['crossings',    (cx,cz,key)=>loadChunkCrossings(cx,cz)],
+    ['treesLights',  (cx,cz,key)=>loadChunkTreesAndLights(cx,cz,key)],
+    ['signs',        (cx,cz,key)=>loadChunkSigns(cx,cz,key)],
+    ['roadSigns',    (cx,cz,key)=>loadChunkRoadSigns(cx,cz,key)],
+    ['parked',       (cx,cz,key)=>loadChunkParked(cx,cz,key)],
+    ['rails',        (cx,cz,key)=>loadChunkRails(cx,cz)],
+    ['stops',        (cx,cz,key)=>loadChunkStops(cx,cz,key)],
+    ['boats',        (cx,cz,key)=>loadChunkBoats(cx,cz,key)]
+];
+function runChunkStep(job){
+    const st=CHUNK_STEPS[job.i];
+    try{
+        if(!job.gen){
+            const p=st[1](job.cx,job.cz,job.key);
+            if(p&&typeof p.next==='function'&&typeof p.throw==='function'){ job.gen=p; }   // шаг вернул генератор — выполняем кусками
+            else{ job.i++; if(p) job.group.add(p); }
+        }
+        if(job.gen){
+            const r=job.gen.next();                                   // один «кусок» шага
+            if(r.done){ job.gen=null; job.i++; if(r.value) job.group.add(r.value); }
+        }
+    }catch(e){
+        job.gen=null; job.i++;
+        try{ window.__chunkErr=window.__chunkErr||{}; const ks=Object.keys(window.__chunkErr); if(ks.length<40) window.__chunkErr[job.key+':'+st[0]]=String((e&&e.message)||e); }catch(_){}
+    }
+    if(job.i>=CHUNK_STEPS.length) chunkJobs.delete(job.key);
+}
+const CHUNK_BUDGET_NEAR_MS=8, CHUNK_BUDGET_FAR_MS=3; // бюджет за кадр: чанк рядом с игроком — быстрее, дальний — медленнее
+function processChunkJobs(budgetMs){
+    if(!chunkJobs.size) return;
+    const t0=performance.now();
+    const px=playerCar.position.x, pz=playerCar.position.z;
+    const NEAR2=(CHUNK_SIZE*1.6)*(CHUNK_SIZE*1.6);
+    let limit=budgetMs;
+    while(chunkJobs.size){
+        let best=null, bd=Infinity;
+        for(const j of chunkJobs.values()){
+            const dx=DIST_MIN_X+(j.cx+0.5)*CHUNK_SIZE-px, dz=DIST_MIN_Z+(j.cz+0.5)*CHUNK_SIZE-pz;
+            const d=dx*dx+dz*dz;
+            if(d<bd){ bd=d; best=j; }
+        }
+        if(!best) break;
+        if(limit===undefined) limit=(bd<NEAR2)?CHUNK_BUDGET_NEAR_MS:CHUNK_BUDGET_FAR_MS;
+        runChunkStep(best);                                   // минимум один шаг за вызов — прогресс гарантирован
+        if(performance.now()-t0>=limit) break;
+    }
 }
 
 function unloadChunk(cx,cz){
@@ -5459,6 +5736,7 @@ function unloadChunk(cx,cz){
     for(let i=destructibles.length-1;i>=0;i--){
         if(destructibles[i].chunkKey===key) destructibles.splice(i,1);
     }
+    try{ chunkJobs.delete(key); }catch(e){} // P1
     try{ buildJobs.delete(key); }catch(e){} // v87: отмена недостроя
     parkedByChunk.delete(key);
     moversByChunk.delete(key); // v23
@@ -5472,7 +5750,7 @@ let chunkUpdateTimer = 0;
 const _camUp=new THREE.Vector3(0,1,0), _camOff=new THREE.Vector3(), _camTgt=new THREE.Vector3(), _camLook=new THREE.Vector3();
 let mmFrame=0;
 let frameNo=0; // v84: для распределения решений по кадрам
-let perfT = 0;
+let perfT = 0, perfHold = 0; // P4
 function updateChunkStreaming(dt, force){
     chunkUpdateTimer -= dt;
     if(!force && chunkUpdateTimer>0) return;
@@ -5482,7 +5760,7 @@ function updateChunkStreaming(dt, force){
 
     for(let dx=-LOAD_RADIUS; dx<=LOAD_RADIUS; dx++){
         for(let dz=-LOAD_RADIUS; dz<=LOAD_RADIUS; dz++){
-            if(dx*dx+dz*dz > LOAD_RADIUS*LOAD_RADIUS+1) continue;
+            if(dx*dx+dz*dz > LOAD_R2) continue; // P4 (было LOAD_RADIUS*LOAD_RADIUS+1 = 5)
             loadChunk(pcx+dx, pcz+dz);
         }
     }
@@ -5517,6 +5795,7 @@ function updateChunkStreaming(dt, force){
         }
         updateChunkStreaming._lx=_ppx; updateChunkStreaming._lz=_ppz; updateChunkStreaming._lt=_now;
     }catch(e){}
+    if(force){ try{ processChunkJobs(Infinity); }catch(e){} } // P1: принудительная загрузка = как раньше, синхронно
 }
 
 /* =========================================================
@@ -5539,7 +5818,7 @@ function updateDestructibles(dt){
                 const len=Math.sqrt(awayX*awayX+awayZ*awayZ)||1;
                 d.fallAxis.set(awayZ/len,0,-awayX/len);
                 if(lowSpeed()){ const _pl=Math.hypot(dx,dz)||1; shovePlayer(playerCar.position.x+dx/_pl*0.6,playerCar.position.z+dz/_pl*0.6); playerSpeed*=0.95; }
-                else { playerSpeed*=0.5; if(d.kind!=='stop'){ score=Math.max(0,score-200); addWanted(1); } audioCrash(d.kind); } // v102: остановки без звезд
+                else { playerSpeed*=0.5; score=Math.max(0,score-200); addWanted(1); audioCrash(d.kind); } // v102: остановки без звезд
             }
             continue;
         }
@@ -5675,17 +5954,18 @@ const playerCar = createCar(0x1976d2);
 function applyDistrictSpawn(){
     try{
         let dn=null;
-        try{ dn=localStorage.getItem('cc_district'); }catch(e){}
+        try{ dn=(typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district'); }catch(e){ try{ dn=localStorage.getItem('cc_district'); }catch(e2){} }
         if(!dn) return;
-        const dd=(OSM_DATA.districts||[]).find(d=>d.name===dn||(d.name||'').replace(' район','')===dn);
-        if(!dd||!dd.p||!dd.p.length) return;
+        const _dnN=(function(){try{return String(dn||'').replace(/ +район$/,'').trim();}catch(e){return '';}})();const dd=(OSM_DATA.districts||[]).find(d=>d.name===dn||(d.name||'').replace(' район','')===dn||(function(){try{var a=String(d.name||'').replace(/ +район$/,'').trim();return a&&_dnN&&a===_dnN;}catch(e){return false;}})());
+        if(!dd||!dd.p||!dd.p.length){ try{showToast('✗ '+dn,'bad');}catch(e){} return; } try{var _T140g=(typeof window!=='undefined'&&window&&typeof window.__t==='function')?window.__t:function(k){return k;};if(dn!=='@coord')showToast(_T140g('distStart')+': '+distDisplay(dn),'good');}catch(e){}
         // v101: виртуальный район — точная точка вместо рандома
         if(dd.name==='@coord'&&typeof placePlayerAt==='function'){
             try{
                 if(isFinite(dd.cx)&&isFinite(dd.cz)){ placePlayerAt(dd.cx,dd.cz); return; }
             }catch(e){}
         }
-        for(const ring of dd.p){ if(inFlatPoly(initPlayerX,initPlayerZ,ring)) return; }
+        /* v147: district spawn always re-rolls a fresh random spot (no init shortcut) */
+        if(!MAIN_STREETS||!MAIN_STREETS.length){ try{var _er0=dd.p[0];var _ex=0,_ez=0,_en=0;for(var _eq=0;_eq+1<_er0.length;_eq+=2){_ex+=_er0[_eq];_ez+=_er0[_eq+1];_en++;}if(_en>0&&typeof placePlayerAt==='function')placePlayerAt(_ex/_en,_ez/_en);}catch(e){} return; }
         for(let k=0;k<400;k++){
             const st=MAIN_STREETS[Math.floor(Math.random()*MAIN_STREETS.length)];
             const s=Math.random()*st.path.total;
@@ -5696,9 +5976,18 @@ function applyDistrictSpawn(){
             if(circleHitsBuilding({x:p.x,z:p.z},PLAYER_RADIUS+0.6)) continue;
             if(onRails(p.x,p.z,2.5)) continue;
             playerCar.position.set(p.x,getRoadY(p.x,p.z),p.z);
-            playerCar.rotation.y=Math.atan2(p.tx,p.tz);
+            playerCar.rotation.y=Math.atan2(p.tx,p.tz); try{showToast(distDisplay(dn)+' @'+Math.round(playerCar.position.x)+','+Math.round(playerCar.position.z),'good');}catch(e){}
             break;
         }
+        try{
+            var _inD=false;
+            try{ for(const ring of dd.p){ if(inFlatPoly(playerCar.position.x,playerCar.position.z,ring)){ _inD=true; break; } } }catch(e){}
+            if(!_inD){
+                var _sx=0,_sz=0,_sn=0;
+                try{ const _r0=dd.p[0]; for(var _qi=0;_qi+1<_r0.length;_qi+=2){ _sx+=_r0[_qi]; _sz+=_r0[_qi+1]; _sn++; } }catch(e){}
+                if(_sn>0&&typeof placePlayerAt==='function'){ try{ placePlayerAt(_sx/_sn,_sz/_sn); }catch(e){} }
+            }
+        }catch(e){}
     }catch(e){}
 }
 const playerSpawn = findClearSpawn(MAIN_STREETS, PLAYER_RADIUS, 400, CHUNK_SIZE*2) ||
@@ -5854,8 +6143,8 @@ function updateTrafficCar(car,dt){
     const _hd2=Math.atan2(p.tx*dir,p.tz*dir);
     const _rush2=bridgeRush(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car.position.y,car.userData.street);
     const _be2=bridgeEndNear(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2));
-    const _bl2=laneBlockedAhead(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car), _yd2=yieldToRight(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car);
-    if(!_rush2&&!_be2&&(_bl2||_yd2)){ car.userData.s=snap.s; }
+    const _bl2=laneBlockedAhead(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car), _yd2=yieldToRight(car.position.x,car.position.z,Math.sin(_hd2),Math.cos(_hd2),car), _bc2=bridgeCommitAhead(street,car.userData.s,dir);
+    if((!_rush2&&!_be2&&!_bc2&&_yd2)||(!_rush2&&!_be2&&_bl2)){ car.userData.s=snap.s; }
     else if(Math.hypot(tdx,tdz)>25){ car.userData.street=snap.st; car.userData.direction=snap.dir; car.userData.s=snap.s; }
     else{
     let tdx2=tdx, tdz2=tdz;
@@ -5922,7 +6211,61 @@ function updateTrafficCar(car,dt){
     bridgeRailClamp(car, TRAFFIC_RADIUS);
 }
 
-function updateTraffic(dt){ for(const car of trafficCars) updateTrafficCar(car,dt); }
+// P3: 130 трафик-машин раскиданы по всему городу (~500 км2), почти все далеко от игрока.
+//  < 200 м  — полная симуляция каждый кадр
+//  200-400 м — каждый 2-й кадр (dt копится и передаётся целиком)
+//  > 400 м  — каждый 8-й кадр (dt копится, максимум 0.5 с)
+//  > 380 м  — машина скрыта (туман 360 м всё равно закрашивает её, но draw call тратился)
+//  > 700 м  — если рядом с игроком мало трафика, машина переносится в кольцо впереди игрока (250-360 м)
+const TRAFFIC_FULL2=200*200, TRAFFIC_MID2=400*400, TRAFFIC_HIDE2=380*380, TRAFFIC_RECYCLE2=700*700;
+const TRAFFIC_NEAR_TARGET=36;   // сколько машин стараемся держать в радиусе 400 м вокруг игрока
+let _trRecT=0;
+function trafficRespawnRing(car){
+    const px=playerCar.position.x, pz=playerCar.position.z;
+    for(let k=0;k<14;k++){
+        const h=playerCar.rotation.y+(Math.random()-0.5)*2.6, rr=250+Math.random()*110;
+        const qx=px+Math.sin(h)*rr, qz=pz+Math.cos(h)*rr;
+        const cands=[];
+        for(const st of queryStreets(qx,qz,30)){ if(TRAFFIC_SET.has(st)) cands.push(st); }
+        if(!cands.length) continue;
+        const st=cands[(Math.random()*cands.length)|0];
+        const s=closestS(st.path,qx,qz);
+        const p=samplePath(st.path,s,false);
+        const dd=Math.hypot(p.x-px,p.z-pz);
+        if(dd<200||dd>420) continue;
+        if(circleHitsBuilding({x:p.x,z:p.z},TRAFFIC_RADIUS+0.6)) continue;
+        if(onRails(p.x,p.z,2.5)) continue;
+        const direction=st.oneWay?1:(Math.random()<0.5?1:-1);
+        placeTrafficCarOnStreet(car,st,s,direction);
+        const u=car.userData;
+        u.lastS=u.s; u.lastX=car.position.x; u.lastZ=car.position.z; u.stuckT=0; u.esc=0; u.escTotal=0; u._acc=0;
+        return true;
+    }
+    return false;
+}
+function updateTraffic(dt){
+    const px=playerCar.position.x, pz=playerCar.position.z;
+    _trRecT+=dt;
+    let doRecycle=false; if(_trRecT>=1){ _trRecT=0; doRecycle=true; }
+    let nearCnt=0;
+    if(doRecycle){
+        for(let i=0;i<trafficCars.length;i++){ const c=trafficCars[i]; const dx=c.position.x-px, dz=c.position.z-pz; if(dx*dx+dz*dz<TRAFFIC_MID2) nearCnt++; }
+    }
+    let recycled=0;
+    for(let i=0;i<trafficCars.length;i++){
+        const car=trafficCars[i], u=car.userData;
+        let dx=car.position.x-px, dz=car.position.z-pz, d2=dx*dx+dz*dz;
+        if(doRecycle&&d2>TRAFFIC_RECYCLE2&&nearCnt<TRAFFIC_NEAR_TARGET&&recycled<2){
+            if(trafficRespawnRing(car)){ recycled++; nearCnt++; dx=car.position.x-px; dz=car.position.z-pz; d2=dx*dx+dz*dz; }
+        }
+        const vis=d2<TRAFFIC_HIDE2; if(car.visible!==vis) car.visible=vis;
+        u._acc=(u._acc||0)+dt;
+        const every=d2<TRAFFIC_FULL2?1:(d2<TRAFFIC_MID2?2:8);
+        if(every>1&&((frameNo+i)%every)!==0) continue;
+        const step=Math.min(u._acc,0.5); u._acc=0;
+        updateTrafficCar(car,step);
+    }
+}
 
 /* =========================================================
    POLICE
@@ -6439,10 +6782,48 @@ function updatePolice(dt){
 const CHECKPOINT_RADIUS=5.2, CHECKPOINT_TRIGGER_RADIUS=7.5, CHECKPOINT_HOVER=1.3;
 let currentCheckpoint=0, lap=1;
 
+function fillRouteLocal(route,usedStreets,dd){
+    try{
+        if(!route||route.length>=CHECKPOINT_COUNT||!dd||!dd.p||!dd.p.length) return;
+        var ccx=0,ccz=0,ccn=0,cch=250;
+        try{
+            if(dd.name==='@coord'&&isFinite(dd.cx)&&isFinite(dd.cz)){ ccx=dd.cx; ccz=dd.cz; }
+            else{ var r0=dd.p[0]; for(var qi=0;qi+1<r0.length;qi+=2){ ccx+=r0[qi]; ccz+=r0[qi+1]; ccn++; } if(ccn>0){ ccx/=ccn; ccz/=ccn; } }
+            if(dd.name==='@coord'&&(typeof window.__coordHalf!=='undefined'&&window.__coordHalf>0)){ cch=window.__coordHalf; }
+        }catch(e){}
+        var t2=0;
+        while(route.length<CHECKPOINT_COUNT&&t2<800){
+            t2++;
+            var rx=ccx+(Math.random()*2-1)*(cch+150),rz=ccz+(Math.random()*2-1)*(cch+150);
+            var inside=false;
+            try{ for(var ri=0;ri<dd.p.length;ri++){ if(inFlatPoly(rx,rz,dd.p[ri])){ inside=true; break; } } }catch(e){}
+            if(!inside) continue;
+            var best=null,bd=1e12,bs=0;
+            try{
+                var qs=queryStreets(rx,rz,300);
+                for(var si=0;si<qs.length;si++){
+                    var st=qs[si],ss=closestS(st.path,rx,rz),pp=samplePath(st.path,ss,false);
+                    var d=(pp.x-rx)*(pp.x-rx)+(pp.z-rz)*(pp.z-rz);
+                    if(d<bd){ bd=d; best=st; bs=ss; }
+                }
+            }catch(e){}
+            if(!best) continue;
+            var fp=samplePath(best.path,bs,false);
+            var in2=false;
+            try{ for(var rj=0;rj<dd.p.length;rj++){ if(inFlatPoly(fp.x,fp.z,dd.p[rj])){ in2=true; break; } } }catch(e){}
+            if(!in2) continue;
+            if(circleHitsBuilding({x:fp.x,z:fp.z},CHECKPOINT_RADIUS+0.6)) continue;
+            if(onRails(fp.x,fp.z,2.5)) continue;
+            if(usedStreets.has(best)&&MAIN_STREETS.length>CHECKPOINT_COUNT) continue;
+            usedStreets.add(best);
+            route.push({x:fp.x,z:fp.z});
+        }
+    }catch(e){}
+}
 function buildCheckpointRoute(){
     const route=[]; const usedStreets=new Set(); let tries=0;
     let dd=null;
-    try{ const dn=localStorage.getItem('cc_district'); if(dn) dd=(OSM_DATA.districts||[]).find(d=>d.name===dn||(d.name||'').replace(' район','')===dn); }catch(e){}
+    try{ const dn=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district'))); if(dn) dd=(OSM_DATA.districts||[]).find(d=>d.name===dn||(d.name||'').replace(' район','')===dn); }catch(e){}
     while(route.length<CHECKPOINT_COUNT && tries<600){
         tries++;
         const spot = findClearSpawn(MAIN_STREETS, CHECKPOINT_RADIUS, 1);
@@ -6456,6 +6837,7 @@ function buildCheckpointRoute(){
         usedStreets.add(spot.street);
         route.push({ x:spot.p.x, z:spot.p.z });
     }
+    try{ fillRouteLocal(route,usedStreets,dd); }catch(e){}
     return route;
 }
 let CHECKPOINT_ROUTE = buildCheckpointRoute();
@@ -6516,7 +6898,7 @@ function spawnPoliceNear(x, z){
     for(let i=0;i<24;i++){
         const a=Math.random()*Math.PI*2, r=130+Math.random()*70;
         const tx=playerCar.position.x+Math.cos(a)*r, tz=playerCar.position.z+Math.sin(a)*r;
-        if(!withinDistrict(tx,tz,10)) continue;
+        if(!withinSelectedDistrict(tx,tz,10)) continue;
         if(circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)) continue;
         if(bridgeHeadroom(tx,tz)<2.6) continue;
                 if(stairBlockAt(tx,tz)) continue;
@@ -6646,7 +7028,7 @@ toastDiv.id='toast';
 toastDiv.style.cssText='position:absolute;left:50%;top:18%;transform:translateX(-50%);color:#fff;font:bold 22px Arial;text-shadow:0 0 8px #000,0 2px 2px #000;display:none;pointer-events:none;z-index:50;';
 (function(){ if(document.body) document.body.appendChild(toastDiv); })();
 let toastT=0;
-function showToast(txt,kind){ try{audioBlip(kind==='good'?'good':'bad');}catch(e){} if(typeof toastDiv==='undefined'||!toastDiv) return; toastDiv.textContent=txt; toastDiv.style.display='block'; toastT=performance.now(); if(kind==='good'){ toastDiv.style.color='#2b5eff'; toastDiv.style.fontSize='40px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } else { toastDiv.style.color='#ff2a2a'; toastDiv.style.fontSize='40px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } }
+function showToast(txt,kind){ try{audioBlip((kind==='good'||kind==='warn')?'good':'bad');}catch(e){} if(typeof toastDiv==='undefined'||!toastDiv) return; toastDiv.textContent=txt; toastDiv.style.display='block'; toastT=performance.now(); if(kind==='good'){ toastDiv.style.color='#2b5eff'; toastDiv.style.fontSize='40px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } else if(kind==='warn'){ toastDiv.style.color='#ffd43c'; toastDiv.style.fontSize='34px'; toastDiv.style.textShadow='0 0 18px #ffffff,0 2px 0 #000'; } else { toastDiv.style.color='#ff2a2a'; toastDiv.style.fontSize='40px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } }
 (function(){ const _se=document.getElementById('score'); if(_se&&_se.parentNode&&_se.parentNode.insertBefore) _se.parentNode.insertBefore(wantedDiv,_se.nextSibling); else if(document.body) document.body.appendChild(wantedDiv); })();
 function updateStarsUI(){ if(typeof wantedDiv==='undefined'||!wantedDiv) return; const kids=wantedDiv.children||[]; for(let i=0;i<kids.length&&i<10;i++){ const on=i<wanted; kids[i].textContent=on?'\u2605':'\u2606'; kids[i].style.cssText=on? 'font:bold 20px Arial;color:#ff2222;text-shadow:0 0 6px #ff2222,0 0 12px #ff5500;': 'font:normal 14px Arial;color:#9a9a9a;text-shadow:none;'; } }
 function addWanted(n){ if(window.__ghost) return;
@@ -6753,6 +7135,16 @@ function pedCoveredByBridge(x,z,selfPath){
     return false;
 }
 // v72: хвост дороги под низким пролетом рисуется на высоте палубы (шов невидим, путь целый)
+function bridgeMouthNear(br,x,z,rad){
+    try{
+        const segs=(br.path&&br.path.segs)||[];
+        if(!segs.length) return true;
+        const a=segs[0], c=segs[segs.length-1];
+        const r=(rad||16);
+        const d0x=x-a.x1, d0z=z-a.z1, d1x=x-c.x2, d1z=z-c.z2;
+        return (d0x*d0x+d0z*d0z<r*r)||(d1x*d1x+d1z*d1z<r*r);
+    }catch(e){ return true; }
+}
 function deckSnapY(x,z,tx,tz){
     try{
         const gy=getRoadY(x,z);
@@ -6767,6 +7159,7 @@ function deckSnapY(x,z,tx,tz){
                 const pp=samplePath(br.path,s,false);
                 if(Math.abs(pp.tx*tx+pp.tz*tz)<0.7) continue;
             }
+            if(!bridgeMouthNear(br,x,z,16)) continue;
             const dy=bridgeDeckYAt(br,x,z)-gy;
             if(dy>=0&&dy<2.5&&dy<bd){ bd=dy; best=bridgeDeckYAt(br,x,z); }
         }
@@ -6987,8 +7380,19 @@ function cameraBlocked(x,z,camY){
     }
     return false;
 }
-function setCam(m){ camMode=m; if(typeof SAVE!=='undefined'&&SAVE){ SAVE.settings.cam=m; writeSave(); } }
-function toggleCam(){ setCam(camMode===1?0:1); try{audioBlip('good');}catch(e){} }
+function setCam(m){ camMode=((m|0)%3+3)%3; if(typeof SAVE!=='undefined'&&SAVE){ SAVE.settings.cam=m; writeSave(); } }
+function toggleCam(){ setCam((camMode+1)%3); try{audioBlip('good');}catch(e){} }
+function toggleSettings(){
+    try{
+        const p=document.getElementById('settings');
+        const sp=document.getElementById('splash');
+        const playing=!sp||sp.style.display==='none';
+        if(p&&p.style.display==='flex'){ hideSettings(); if(!gameEnded&&playing) paused=false; }
+        else if(playing){ try{audioBlip('good');}catch(e){} openSettings(); }
+    }catch(e){}
+}
+window.mmZoom=window.mmZoom||0;
+function cycleMinimapZoom(){ window.mmZoom=((window.mmZoom||0)+1)%3; try{audioBlip('good');}catch(e){} }
 function updateCamera(dt){
     if(camMode===1){
         const fx=Math.sin(playerCar.rotation.y), fz=Math.cos(playerCar.rotation.y);
@@ -7012,21 +7416,22 @@ function updateCamera(dt){
 
     const camYaw = playerCar.rotation.y + freeLookYaw;
     const dirX=-Math.sin(camYaw), dirZ=-Math.cos(camYaw);
+    const CD=(camMode===2?7.5:15), CL=(camMode===2?4:7);
     let k=0.15;
     for(let tt=1;tt>=0.15;tt-=0.05){
-        const cx=playerCar.position.x+dirX*15*tt, cz=playerCar.position.z+dirZ*15*tt;
-        const cy=playerCar.position.y+1+7*tt;
+        const cx=playerCar.position.x+dirX*CD*tt, cz=playerCar.position.z+dirZ*CD*tt;
+        const cy=playerCar.position.y+1+CL*tt;
         if(cameraBlocked(cx,cz,cy)) continue;
         let ok=true;
         for(let f=0.25;f<1;f+=0.25){
-            const sx=playerCar.position.x+dirX*15*tt*f, sz=playerCar.position.z+dirZ*15*tt*f;
-            const sy=playerCar.position.y+1+7*tt*f;
+            const sx=playerCar.position.x+dirX*CD*tt*f, sz=playerCar.position.z+dirZ*CD*tt*f;
+            const sy=playerCar.position.y+1+CL*tt*f;
             if(cameraBlocked(sx,sz,sy)){ ok=false; break; }
         }
         if(ok){ k=tt; break; }
     }
     k=Math.max(k,0.15);
-    _camOff.set(0,8*k,-15*k);
+    _camOff.set(0,(CL+1)*k,-CD*k);
     _camOff.applyAxisAngle(_camUp, camYaw);
     const target = _camTgt.copy(playerCar.position).add(_camOff);
     camera.position.lerp(target, 1-Math.pow(0.001,dt));
@@ -7035,8 +7440,120 @@ function updateCamera(dt){
     camera.lookAt(lookAt);
 }
 
+function drawMinimapZoomed(){
+    try{
+        const H=window.mmZoom===2?500:2500;
+        const cx=playerCar.position.x, cz=playerCar.position.z;
+        const sc=MINIMAP_SIZE/(H*2);
+        const key=window.mmZoom+':'+Math.round(cx/250)+':'+Math.round(cz/250);
+        if(!window.__mmCache||window.__mmCache.key!==key){
+            const cv=document.createElement('canvas'); cv.width=MINIMAP_SIZE; cv.height=MINIMAP_SIZE;
+            const g=cv.getContext('2d');
+            const PX=function(x){ return (x-cx)*sc+MINIMAP_SIZE/2; }, PZ=function(z){ return (z-cz)*sc+MINIMAP_SIZE/2; };
+            g.fillStyle='#16201a'; g.fillRect(0,0,MINIMAP_SIZE,MINIMAP_SIZE);
+            g.lineCap='round'; g.lineJoin='round';
+            g.strokeStyle='rgba(140,200,255,.25)'; g.lineWidth=1;
+            for(let gx=Math.ceil((cx-H)/1000)*1000; gx<=cx+H; gx+=1000){ g.beginPath(); g.moveTo(PX(gx),PZ(cz-H)); g.lineTo(PX(gx),PZ(cz+H)); g.stroke(); }
+            for(let gz=Math.ceil((cz-H)/1000)*1000; gz<=cz+H; gz+=1000){ g.beginPath(); g.moveTo(PX(cx-H),PZ(gz)); g.lineTo(PX(cx+H),PZ(gz)); g.stroke(); }
+            g.strokeStyle='rgba(255,220,60,.9)';
+            for(const dd of OSM_DATA.districts){
+                if(!dd.p||dd.name==='@coord') continue;
+                for(const ring of dd.p){
+                    g.beginPath();
+                    for(let k=0;k<ring.length;k+=2){ const mx=PX(ring[k]),my=PZ(ring[k+1]); if(k===0)g.moveTo(mx,my); else g.lineTo(mx,my); }
+                    g.closePath(); g.stroke();
+                }
+            }
+            for(const st of queryStreets(cx,cz,H*1.4)){
+                if(st.cls==='ped') continue;
+                g.lineWidth=Math.max(0.7,st.width*sc*(st.cls==='service'?0.55:1));
+                g.strokeStyle=st.bridge?'#8a7a55':(st.cls==='service'?'#4a4d46':'#3a3d40');
+                g.beginPath();
+                let started=false;
+                for(const p of st.points){
+                    const mx=PX(p[0]),my=PZ(p[1]);
+                    if(mx<-20||mx>MINIMAP_SIZE+20||my<-20||my>MINIMAP_SIZE+20){ started=false; continue; }
+                    if(!started){ g.moveTo(mx,my); started=true; } else g.lineTo(mx,my);
+                }
+                g.stroke();
+            }
+            g.fillStyle='#5b5147';
+            const c0=chunkOf(cx-H,cz-H), c1=chunkOf(cx+H,cz+H);
+            for(let ax=c0[0];ax<=c1[0];ax++) for(let az=c0[1];az<=c1[1];az++){
+                const arr=buildingsByChunk.get(chunkKeyOf(ax,az));
+                if(!arr) continue;
+                for(const bi of arr){
+                    const bld=buildings[bi]; if(!bld||!bld.polygon) continue;
+                    g.beginPath();
+                    let started=false;
+                    for(const q of bld.polygon){
+                        const mx=PX(q[0]),my=PZ(q[1]);
+                        if(!started){ g.moveTo(mx,my); started=true; } else g.lineTo(mx,my);
+                    }
+                    g.closePath(); g.fill();
+                }
+            }
+            window.__mmCache={key:key,cv:cv};
+        }
+        ctx.drawImage(window.__mmCache.cv,0,0);
+        const PX2=function(x){ return (x-cx)*sc+MINIMAP_SIZE/2; }, PZ2=function(z){ return (z-cz)*sc+MINIMAP_SIZE/2; };
+        try{
+            const cp=checkpoints[currentCheckpoint];
+            if(cp){ const mx=PX2(cp.position.x),my=PZ2(cp.position.z); ctx.beginPath(); ctx.arc(mx,my,5,0,Math.PI*2); ctx.strokeStyle='#00ff66'; ctx.lineWidth=2; ctx.stroke(); }
+        }catch(e){}
+        for(const p of policeCars){
+            const mx=PX2(p.car.position.x),my=PZ2(p.car.position.z);
+            ctx.beginPath(); ctx.arc(mx,my,3.5,0,Math.PI*2); ctx.fillStyle='#ff3030'; ctx.fill();
+        }
+        ctx.save(); ctx.translate(MINIMAP_SIZE/2,MINIMAP_SIZE/2); ctx.rotate(-playerCar.rotation.y);
+        ctx.beginPath(); ctx.moveTo(0,7); ctx.lineTo(4.5,-5); ctx.lineTo(0,-3); ctx.lineTo(-4.5,-5); ctx.closePath();
+        ctx.fillStyle='#42a5ff'; ctx.fill(); ctx.restore();
+    }catch(e){}
+}
+function buildDistrictBorders(){
+    if(window.__distBorders) return;
+    try{
+        const pos=[], col=[];
+        const R=0.55, G=0.45, B=0.08, H=5;
+        for(const dd of OSM_DATA.districts){
+            if(!dd.p||dd.name==='@coord') continue;
+            for(const ring of dd.p){
+                const v=[];
+                for(let k=0;k<ring.length;k+=2) v.push([ring[k],ring[k+1]]);
+                if(v.length<2) continue;
+                v.push([v[0][0],v[0][1]]);
+                for(let k=0;k<v.length-1;k++){
+                    const ax=v[k][0], az=v[k][1], bx=v[k+1][0], bz=v[k+1][1];
+                    const L=Math.hypot(bx-ax,bz-az);
+                    if(!(L>0.01)) continue;
+                    const steps=Math.max(1,Math.min(8,Math.round(L/15)));
+                    for(let s2=0;s2<steps;s2++){
+                        const px=ax+(bx-ax)*s2/steps, pz=az+(bz-az)*s2/steps;
+                        const qx=ax+(bx-ax)*(s2+1)/steps, qz=az+(bz-az)*(s2+1)/steps;
+                        let py=0, qy=0;
+                        try{ py=getTerrainY(px,pz); qy=getTerrainY(qx,qz); }catch(e){ continue; }
+                        pos.push(px,py,pz, px,py+H,pz, qx,qy,qz, px,py+H,pz, qx,qy,qz, qx,qy+H,qz);
+                        col.push(R,G,B, 0,0,0, R,G,B, 0,0,0, R,G,B, 0,0,0);
+                    }
+                }
+            }
+        }
+        if(!pos.length) return;
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+        g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+        const m=new THREE.LineBasicMaterial({color:0xffffff,vertexColors:true,transparent:true,opacity:0.85,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+        const mesh=new THREE.Mesh(g,m);
+        mesh.frustumCulled=false;
+        mesh.renderOrder=5;
+        scene.add(mesh);
+        window.__distBorders=mesh;
+    }catch(e){}
+}
+
 const minimap = document.getElementById('minimap');
 const ctx = minimap.getContext('2d');
+minimap.addEventListener('click',function(){ try{cycleMinimapZoom();}catch(e){} });
 const MINIMAP_SIZE = 145;
 const DIST_W=DIST_MAX_X-DIST_MIN_X, DIST_D=DIST_MAX_Z-DIST_MIN_Z;
 const MINIMAP_SCALE = MINIMAP_SIZE/Math.max(DIST_W,DIST_D);
@@ -7080,13 +7597,119 @@ function buildMinimapStatic(){
         sctx.closePath();
         sctx.fill();
     }
-    sctx.strokeStyle='rgba(255,255,255,.25)'; sctx.lineWidth=1;
+    sctx.strokeStyle='rgba(140,200,255,.13)'; sctx.lineWidth=1;
+for(let _gx=Math.ceil(DIST_MIN_X/1000)*1000; _gx<=DIST_MAX_X; _gx+=1000){ const _m0=worldToMap(_gx,DIST_MIN_Z), _m1=worldToMap(_gx,DIST_MAX_Z); sctx.beginPath(); sctx.moveTo(_m0.x,_m0.y); sctx.lineTo(_m1.x,_m1.y); sctx.stroke(); }
+for(let _gz=Math.ceil(DIST_MIN_Z/1000)*1000; _gz<=DIST_MAX_Z; _gz+=1000){ const _m0=worldToMap(DIST_MIN_X,_gz), _m1=worldToMap(DIST_MAX_X,_gz); sctx.beginPath(); sctx.moveTo(_m0.x,_m0.y); sctx.lineTo(_m1.x,_m1.y); sctx.stroke(); }
+sctx.strokeStyle='rgba(140,200,255,.30)';
+for(let _gx=Math.ceil(DIST_MIN_X/5000)*5000; _gx<=DIST_MAX_X; _gx+=5000){ const _m0=worldToMap(_gx,DIST_MIN_Z), _m1=worldToMap(_gx,DIST_MAX_Z); sctx.beginPath(); sctx.moveTo(_m0.x,_m0.y); sctx.lineTo(_m1.x,_m1.y); sctx.stroke(); }
+for(let _gz=Math.ceil(DIST_MIN_Z/5000)*5000; _gz<=DIST_MAX_Z; _gz+=5000){ const _m0=worldToMap(DIST_MIN_X,_gz), _m1=worldToMap(DIST_MAX_X,_gz); sctx.beginPath(); sctx.moveTo(_m0.x,_m0.y); sctx.lineTo(_m1.x,_m1.y); sctx.stroke(); }
+sctx.strokeStyle='rgba(255,220,60,.85)'; sctx.lineWidth=1;
+for(const dd of OSM_DATA.districts){ if(!dd.p||dd.name==='@coord') continue; for(const ring of dd.p){ sctx.beginPath(); for(let k=0;k<ring.length;k+=2){ const m=worldToMap(ring[k],ring[k+1]); if(k===0)sctx.moveTo(m.x,m.y); else sctx.lineTo(m.x,m.y); } sctx.closePath(); sctx.stroke(); } }
+sctx.strokeStyle='rgba(255,255,255,.25)'; sctx.lineWidth=1;
     sctx.strokeRect(.5,.5,MINIMAP_SIZE-1,MINIMAP_SIZE-1);
+    try{buildDistrictBorders();}catch(e){}
 }
 
+var __dwTick=0;
+const MARITIME_M=22224;
+function distDisplay(ukName){
+    try{
+        var s=String(ukName||'');
+        if(!s) return s;
+        var L='uk';
+        try{ L=SAVE.settings.lang; }catch(e){}
+        var out=s;
+        try{ if(typeof trName==='function') out=trName(s); }catch(e){}
+        if(L!=='ru'){try{var _ru={'Киевский':1,'Киевский район':1,'Приморский':1,'Приморский район':1,'Пересыпский':1,'Пересыпский район':1,'Хаджибейский':1,'Хаджибейский район':1};if(_ru[out])out=s;}catch(e){}}
+        return out;
+    }catch(e){ return ukName; }
+}
+function districtAt(x,z){
+    try{
+        for(const dd of OSM_DATA.districts){
+            if(!dd.p||dd.name==='@coord') continue;
+            for(const ring of dd.p){ if(inFlatPoly(x,z,ring)) return dd.name; }
+        }
+        var _wl=0.35;
+        try{ if(typeof WATER_LEVEL!=='undefined') _wl=WATER_LEVEL; }catch(e){}
+        var _h=null;
+        try{ _h=getTerrainY(x,z); }catch(e){}
+        if(_h!==null&&_h<_wl){
+            var _best=null,_bd=MARITIME_M*MARITIME_M;
+            for(const dd of OSM_DATA.districts){
+                if(!dd.p||dd.name==='@coord') continue;
+                for(const ring of dd.p){
+                    for(let k=0;k<ring.length;k+=8){
+                        const dx=x-ring[k],dz=z-ring[k+1],dd2=dx*dx+dz*dz;
+                        if(dd2<_bd){_bd=dd2;_best=dd.name;}
+                    }
+                }
+            }
+            if(_best) return _best;
+        }
+    }catch(e){}
+    return 'Одеська область';
+}
+
+function __spawnVerify(){
+    var dn=null;
+    try{dn=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){return;}
+    if(!dn) return;
+    var dd=null;
+    try{dd=(OSM_DATA.districts||[]).find(function(d){return d.name===dn;});}catch(e){return;}
+    if(!dd||!dd.p||!dd.p.length) return;
+    var inside=false;
+    try{for(var ri=0;ri<dd.p.length;ri++){if(inFlatPoly(playerCar.position.x,playerCar.position.z,dd.p[ri])){inside=true;break;}}}catch(e){return;}
+    if(inside) return;
+    var cx=0,cz=0,cn=0;
+    try{var r0=dd.p[0];for(var qi=0;qi+1<r0.length;qi+=2){cx+=r0[qi];cz+=r0[qi+1];cn++;}}catch(e){return;}
+    if(cn<=0) return;
+    try{placePlayerAt(cx/cn,cz/cn);}catch(e){return;}
+}
+function districtWatch(){
+    if((__dwTick=(__dwTick+1)%20)!==0) return;
+    try{
+        const nm=districtAt(playerCar.position.x,playerCar.position.z);
+        const now=(typeof performance!==undefined&&performance.now)?performance.now():0;
+        window.__lastDistT=window.__lastDistT||{};
+        if(nm&&nm!==window.__lastDist){
+            const lastT=window.__lastDistT[nm]||0;
+            if(!lastT||now-lastT>3000){
+                try{showToast(distDisplay(nm),'warn');}catch(e){}
+                window.__lastDistT[nm]=now; window.__toastHoldUntil=now+3200;
+            }
+        }
+        window.__lastDist=nm;
+    }catch(e){}
+}
+
+function toggleDataPanel(){
+    try{
+        let el=document.getElementById('datapanel');
+        if(!el){
+            el=document.createElement('div'); el.id='datapanel';
+            el.style.cssText='position:absolute;left:12px;bottom:12px;z-index:40;pointer-events:none;background:rgba(0,40,0,.55);border:1px solid rgba(60,255,120,.5);color:#b6ffb6;font:12px monospace;padding:6px 9px;border-radius:8px;display:none;white-space:pre;';
+            document.getElementById('ui').appendChild(el);
+        }
+        el.style.display=(el.style.display==='none')?'block':'none';
+    }catch(e){}
+}
+function updateDataPanel(){
+    try{
+        const el=document.getElementById('datapanel');
+        if(!el||el.style.display==='none') return;
+        if((__dwTick%10)!==0) return;
+        let st='',ds='-';
+        try{ st=nearestStreetName(playerCar.position.x,playerCar.position.z); }catch(e){}
+        try{ const d0=districtAt(playerCar.position.x,playerCar.position.z); ds=d0?distDisplay(d0):'-'; }catch(e){}
+        el.textContent='X:'+Math.round(playerCar.position.x)+' Y:'+Math.round(playerCar.position.z)+'\n'+st+'\n'+ds;
+    }catch(e){}
+}
 function drawMinimap(){
     if(!minimapStatic) buildMinimapStatic();
     ctx.clearRect(0,0,MINIMAP_SIZE,MINIMAP_SIZE);
+    try{districtWatch();}catch(e){} try{updateDataPanel();}catch(e){}
+    if(window.mmZoom){ drawMinimapZoomed(); return; }
     ctx.drawImage(minimapStatic,0,0);
 
     try{ if(!(SAVE&&SAVE.settings&&SAVE.settings.hint==='hard')){
@@ -7132,15 +7755,21 @@ function getMicrodistrict(x,z){
     return 'околиця';
 }
 function getDistrictName(x,z){
-    // Настоящие границы районов из OSM (4 шт.); вне их — ближайший.
     const ds=OSM_DATA.districts||[];
     for(const d of ds){
+        if(!d.p||d.name==='@coord') continue;
         for(const ring of d.p){
             if(inFlatPoly(x,z,ring)) return d.name;
         }
     }
+    var _wl=0.35;
+    try{ if(typeof WATER_LEVEL!=='undefined') _wl=WATER_LEVEL; }catch(e){}
+    var _h=null;
+    try{ _h=getTerrainY(x,z); }catch(e){}
+    var _sea=(_h!==null&&_h<_wl);
     let best=null, bd=Infinity;
     for(const d of ds){
+        if(!d.p||d.name==='@coord') continue;
         for(const ring of d.p){
             for(let k=0;k<ring.length;k+=8){
                 const dx=x-ring[k], dz=z-ring[k+1], dd=dx*dx+dz*dz;
@@ -7148,15 +7777,17 @@ function getDistrictName(x,z){
             }
         }
     }
+    if(_sea&&bd>MARITIME_M*MARITIME_M) return 'Одеська область';
     return best||'—';
 }
+
 const _hudCache={};
 function setHudText(id,v){ v=String(v); if(_hudCache[id]!==v){ _hudCache[id]=v; document.getElementById(id).textContent=v; } }
 function qcapFor(m){ m=(m===undefined||m===null)?3:m; return Math.min(devicePixelRatio,1.5)*([0.55,1.0,0.7,1.0][m]||1.0); }
 function volScaled(v,def){ v=(v===undefined||v===null)?def:v; v=Math.max(0,Math.min(100,v))/100; return v*v; }
 function updateHUD(){
     const speed = Math.round(Math.abs(playerSpeed)*3.6);
-    if(typeof toastDiv!=='undefined'&&toastDiv&&toastDiv.style.display==='block'&&performance.now()-toastT>2200) toastDiv.style.display='none';
+    if(typeof toastDiv!=='undefined'&&toastDiv&&toastDiv.style.display==='block'&&performance.now()-toastT>2200&&performance.now()>((window.__toastHoldUntil)||0)) toastDiv.style.display='none';
     setHudText('speed',speed);
     setHudText('score',score);
     setHudText('checkpoint',`${currentCheckpoint+1} / ${checkpoints.length}`);
@@ -7182,7 +7813,7 @@ function updateHUD(){
         const micro = getMicrodistrict(playerCar.position.x, playerCar.position.z);
         const distr = getDistrictName(playerCar.position.x, playerCar.position.z);
         const el = document.getElementById('subtarget');
-        if(el) el.textContent =t('here')+': '+(trName(curName)||'\u2014')+' • '+trName(micro)+' ('+trName(distr)+')';
+        if(el) el.textContent =t('here')+': '+(trName(curName)||'\u2014')+' • '+trName(micro)+' ('+distDisplay(distr)+')';
         // Поверхность под машиной: мост / вода / парк / песок (временно, заметно)
         (function(){
             const px=playerCar.position.x, pz=playerCar.position.z;
@@ -7244,7 +7875,7 @@ function gameOver(reason){
 function restartGame(){
     playerCar.position.set(initPlayerX, getRoadY(initPlayerX,initPlayerZ), initPlayerZ);
     playerCar.rotation.y = Math.atan2(playerStartP.tx, playerStartP.tz);
-    try{ if(typeof applyDistrictSpawn==='function') applyDistrictSpawn(); }catch(e){}
+    try{ try{if(dn==='@coord'&&window.__startMode&&window.__startMode.type==='coord'&&isFinite(window.__startMode.x)&&isFinite(window.__startMode.z)&&typeof ensureVirtualDistrict==='function')ensureVirtualDistrict(window.__startMode.x,window.__startMode.z);}catch(e){} if(typeof applyDistrictSpawn==='function') applyDistrictSpawn(); }catch(e){}
     playerSpeed=0; steering=0;
 
     // убираем всех "лишних" полицейских, добавленных за чекпоинты,
@@ -7261,7 +7892,7 @@ function restartGame(){
         for(let i=0;i<24;i++){
             const a=Math.random()*Math.PI*2, r=130+Math.random()*70;
             const tx=playerCar.position.x+Math.cos(a)*r, tz=playerCar.position.z+Math.sin(a)*r;
-            if(!withinDistrict(tx,tz,10)) continue;
+            if(!withinSelectedDistrict(tx,tz,10)) continue;
             if(circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)) continue;
             if(bridgeHeadroom(tx,tz)<2.6) continue;
                 if(stairBlockAt(tx,tz)) continue;
@@ -7381,6 +8012,7 @@ function animate(now){
         try{statTick(dt);}catch(e){}
         try{saveTick(dt);}catch(e){}
         updateChunkStreaming(dt, false);
+        try{ processChunkJobs(); }catch(e){} // P1
         try{ processBuildJobs(6); }catch(e){} // v87: здания без фризов
         updateTraffic(dt);
         updatePolice(dt);
@@ -7402,12 +8034,14 @@ function animate(now){
     updateDebugPanel(dt);
     frameNo++; // v84
     if((mmFrame=(mmFrame+1)%3)===0) drawMinimap();
-    perfT+=dt;
+    perfT+=dt; if(perfHold>0) perfHold-=dt;
     if(perfT>1){
         perfT=0;
         const curPR=renderer.getPixelRatio();
-        if(fpsSmoothed<30&&curPR>1){ renderer.setPixelRatio(1); }
-        else if(fpsSmoothed>55){ const cap=Math.min(devicePixelRatio,(typeof QCAP!=='undefined'?QCAP:1.5)); if(curPR<cap) renderer.setPixelRatio(cap); }
+        const _cap=Math.min(devicePixelRatio,(typeof QCAP!=='undefined'?QCAP:1.5));
+        // P4: раньше при FPS<30 сразу PR=1, а при FPS>55 сразу обратно к максимуму -> смена буфера каждую секунду-две (видимые подлагивания)
+        if(fpsSmoothed<30&&curPR>0.75){ renderer.setPixelRatio(Math.max(0.75,curPR-0.25)); perfHold=25; perfT=-2; }
+        else if(fpsSmoothed>57&&perfHold<=0&&curPR<_cap-0.01){ renderer.setPixelRatio(Math.min(_cap,curPR+0.25)); perfHold=25; perfT=-2; }
     }
 // v96: видимые ошибки сплэша + тройной путь координат + перехват кликов по любому #startBtn
 // v97: чтение всех дублей полей + журнал следа
@@ -7439,7 +8073,7 @@ function slog(m){
     }catch(e){}
 }
 function coordBorder(bad){
-    try{ document.querySelectorAll('#spawnX,#spawnY').forEach(function(el){ el.style.borderColor=bad?'#ff2222':'#555'; }); }catch(e){}
+    try{ document.querySelectorAll('#spawnX,#spawnY,#spawnSide').forEach(function(el){ el.style.borderColor=bad?'#ff2222':'#555'; }); }catch(e){}
 }
 // v101: виртуальный район координат — едет по проверенной механике районов
 const VDIST_HALF=250;
@@ -7450,14 +8084,14 @@ function ensureVirtualDistrict(cx,cz){
         for(const d of OSM_DATA.districts){ if(d.name==='@coord'){ vd=d; break; } }
         if(!vd){ vd={name:'@coord',cx:0,cz:0,p:[]}; OSM_DATA.districts.push(vd); }
         vd.cx=cx; vd.cz=cz;
-        vd.p=[[cx-VDIST_HALF,cz-VDIST_HALF,cx+VDIST_HALF,cz-VDIST_HALF,cx+VDIST_HALF,cz+VDIST_HALF,cx-VDIST_HALF,cz+VDIST_HALF]];
+        var _hh=(typeof window.__coordHalf!=='undefined'&&window.__coordHalf>0)?window.__coordHalf:VDIST_HALF;vd.p=[[cx-_hh,cz-_hh,cx+_hh,cz-_hh,cx+_hh,cz+_hh,cx-_hh,cz+_hh]];
         return vd;
     }catch(e){ return null; }
 }
 function activateVirtual(sx,sy){
     try{
-        ensureVirtualDistrict(sx,sy);
-        try{ localStorage.setItem('cc_district','@coord'); }catch(e){}
+        try{var _se=document.getElementById('spawnSide');var _sv=_se?parseFloat(String(_se.value).replace(',','.')):NaN;if(!isFinite(_sv))_sv=500;_sv=Math.max(450,Math.min(2000,_sv));if(_se)_se.value=String(Math.round(_sv));window.__coordHalf=_sv/2;}catch(e){}ensureVirtualDistrict(sx,sy);
+        try{ localStorage.setItem('cc_district','@coord'); }catch(e){}window.__selDistrict='@coord';try{var _m_ann=window.__startMode||{};window.__startMode={type:'coord',district:'@coord',x:sx,z:sy,side:(window.__coordHalf||500)};}catch(e){}
         try{ document.querySelectorAll('#distmap .dist.sel').forEach(function(x){ x.classList.remove('sel'); }); }catch(e){}
         try{
             const nm=document.getElementById('distName');
@@ -7512,10 +8146,32 @@ function prefillSpawn(){
 try{ prefillSpawn(); renderSpawnReport(); }catch(_){}
 // v94: проверка полей X/Y при нажатии старт; координаты запоминаются сразу
 window.__spawnXY=null;
+function validateSpawn(xs,ys,ss,mnX,mxX,mnZ,mxZ){
+    try{
+        var t=function(v){ try{ return String(v).trim().replace(',','.'); }catch(e){ return ''; } };
+        var X=t(xs), Y=t(ys), S=t(ss);
+        if(!X&&!Y&&!S) return {ok:true,empty:true,badX:false,badY:false,badS:false};
+        var sx=parseFloat(X), sy=parseFloat(Y);
+        var badX=(!X||!isFinite(sx)||sx<mnX||sx>mxX);
+        var badY=(!Y||!isFinite(sy)||sy<mnZ||sy>mxZ);
+        var badS=false;
+        if(S){ var sv=parseFloat(S); badS=(!isFinite(sv)||sv<450||sv>2000); }
+        return {ok:!(badX||badY||badS),empty:false,badX:badX,badY:badY,badS:badS,sx:sx,sy:sy};
+    }catch(e){ return {ok:false,empty:false,badX:true,badY:true,badS:false}; }
+}
+function coordBorder3(bx,by,bs){
+    try{
+        var qx=document.querySelectorAll('#spawnX'),qy=document.querySelectorAll('#spawnY'),qs=document.querySelectorAll('#spawnSide');
+        var i;
+        for(i=0;i<qx.length;i++){ try{ qx[i].style.borderColor=bx?'#ff2222':'#555'; }catch(e){} }
+        for(i=0;i<qy.length;i++){ try{ qy[i].style.borderColor=by?'#ff2222':'#555'; }catch(e){} }
+        for(i=0;i<qs.length;i++){ try{ qs[i].style.borderColor=bs?'#ff2222':'#555'; }catch(e){} }
+    }catch(e){}
+}
 window.__coordOk=function(){
     try{
         const ex=document.getElementById('spawnX'), ey=document.getElementById('spawnY');
-        let vx='', vy='';
+        let vx='', vy='', vs='';
         try{ const rr=readSpawnInputs(); vx=rr[0]; vy=rr[1]; }catch(e){}
         if(!vx&&!vy){
             try{
@@ -7524,14 +8180,12 @@ window.__coordOk=function(){
             }catch(e){}
         }
         try{ slog('click read: ['+vx+'] ['+vy+']'); }catch(e){}
-        if(!vx&&!vy){ window.__spawnXY=null; window.__spawnDone=true; try{ localStorage.removeItem('cc_spawn'); }catch(e){} try{ if(typeof window!=='undefined') window.__coordDirty=false; }catch(e){} coordMsg('',true); try{ coordBorder(false); }catch(e){} return true; }
-        const sx=parseFloat(vx.replace(',','.')), sy=parseFloat(vy.replace(',','.'));
-        let ok=isFinite(sx)&&isFinite(sy);
-        try{
-            if(ok&&(sx<DIST_MIN_X||sx>DIST_MAX_X||sy<DIST_MIN_Z||sy>DIST_MAX_Z)) ok=false;
-        }catch(e){}
-        if(!ok){ let _pb='X/Y: '; try{ if(typeof t==='function') _pb=t('coordBad'); }catch(e){} coordMsg(_pb+vx+', '+vy,false); try{ coordBorder(true); }catch(e){} try{ slog('click blocked'); }catch(e){} return false; }
-        window.__spawnXY={x:sx,z:sy}; window.__spawnDone=false; try{ activateVirtual(sx,sy); }catch(e){} try{ localStorage.setItem('cc_spawn',JSON.stringify({x:sx,z:sy})); }catch(e){} coordMsg('',true);
+        try{ const _es=document.getElementById('spawnSide'); vs=_es?String(_es.value).trim():''; }catch(e){}
+        if(!vx&&!vy&&!vs){ window.__spawnXY=null; window.__spawnDone=true; try{ localStorage.removeItem('cc_spawn'); }catch(e){} try{ if(typeof window!=='undefined') window.__coordDirty=false; }catch(e){} coordMsg('',true); try{ coordBorder(false); }catch(e){} try{ if(window.__startMode&&window.__startMode.type==='coord'){ window.__startMode={type:'all',district:null,x:0,z:0,side:500}; } }catch(e){} try{ if(typeof deactivateVirtualCard==='function') deactivateVirtualCard(); }catch(e){} return true; }
+        const _vr=validateSpawn(vx,vy,vs,DIST_MIN_X,DIST_MAX_X,DIST_MIN_Z,DIST_MAX_Z);
+        if(!_vr.ok){ let _pb='X/Y: '; try{ if(typeof t==='function') _pb=t('coordBad'); }catch(e){} coordMsg(_pb+'X:'+vx+' Y:'+vy+' S:'+vs,false); try{ coordBorder3(_vr.badX,_vr.badY,_vr.badS); }catch(e){} try{ slog('click blocked'); }catch(e){} return false; }
+        const sx=_vr.sx, sy=_vr.sy;
+        window.__spawnXY={x:sx,z:sy}; window.__spawnDone=false; try{ activateVirtual(sx,sy); }catch(e){} try{ localStorage.setItem('cc_spawn',JSON.stringify({x:sx,z:sy})); }catch(e){} coordMsg('',true); try{ coordBorder3(false,false,false); }catch(e){}
         /*v100: без рефреша — старт сразу в точку*/ try{ coordBorder(false); }catch(e){}
         return true;
     }catch(e){ return true; }
@@ -7553,6 +8207,14 @@ function applyCoordSpawn(){
         placePlayerAt(sx,sy); // v101: единая посадка
     }catch(e){}
 }
+function spawnToastText(ax,az,fx,fz,sd,w){
+    try{
+        var px=Math.round(fx),pz2=Math.round(fz),qx=Math.round(ax),qz=Math.round(az),ss=Math.round(sd||500),ww=(w||'START');
+        var s=ww+': X:'+px+' Y:'+pz2+' S:'+ss;
+        if(px!==qx||pz2!==qz){ s+=' ('+qx+','+qz+')'; }
+        return s;
+    }catch(e){ return 'X:'+fx+' Y:'+fz; }
+}
 function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиции (спавн и виртуальный район)
     try{
         let tx=tx0, tz=tz0;
@@ -7563,7 +8225,7 @@ function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиц
         }catch(e){}
         const R=(typeof BODY_RADIUS!=='undefined'?BODY_RADIUS:1.5)+0.6;
         const free=(x,z)=>{
-            if(circleHitsBuilding({x:x,z:z},R)) return false;
+            try{ if(circleHitsBuilding({x:x,z:z},R)) return false; }catch(e){ return false; }
             try{ if(bridgeHeadroom(x,z)<2.6) return false; }catch(e){}
             try{ if(stairBlockAt(x,z)) return false; }catch(e){}
             try{ if(onRails(x,z,1.5)) return false; }catch(e){}
@@ -7582,10 +8244,12 @@ function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиц
                 if(done) break;
             }
         }
-        playerCar.position.set(fx, getRoadY(fx,fz), fz);
-        try{ showToast('X:'+Math.round(fx)+' Y:'+Math.round(fz),'good'); }catch(e){} // v94
+        var _sy2=0; try{ _sy2=getRoadY(fx,fz); if(!isFinite(_sy2)) _sy2=0; }catch(e){ _sy2=0; } playerCar.position.set(fx, _sy2, fz);
+        try{ var _T140s=(typeof window!=='undefined'&&window&&typeof window.__t==='function')?window.__t:function(k){ return k; }; var _S140s=(typeof window.__coordHalf!=='undefined'&&window.__coordHalf>0)?window.__coordHalf*2:500; showToast(spawnToastText(tx0,tz0,fx,fz,_S140s,_T140s('distStart')),'good'); }catch(e){}
         try{ window.__spawnLog=window.__spawnLog||[]; window.__spawnLog.push('spawn '+Math.round(fx)+','+Math.round(fz)); if(window.__spawnLog.length>20) window.__spawnLog.shift(); }catch(e){} // v96
-        try{ localStorage.setItem('cc_spawn_report',JSON.stringify({asked:[Math.round(sx),Math.round(sy)],placed:[Math.round(fx),Math.round(fz)],src:src})); }catch(e){} // v98
+        try{ localStorage.setItem('cc_spawn_report',JSON.stringify({asked:[Math.round(tx0),Math.round(tz0)],placed:[Math.round(fx),Math.round(fz)],src:'place'})); }catch(e){}
+        try{ localStorage.setItem('cc_spawn',JSON.stringify({x:Math.round(fx),z:Math.round(fz)})); }catch(e){}
+        try{ window.__spawnXY={x:fx,z:fz}; }catch(e){}
         try{ playerCar.rotation.y=0; }catch(e){}
         try{ if(typeof playerSpeed!=='undefined') playerSpeed=0; }catch(e){}
         try{
@@ -7615,9 +8279,9 @@ function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиц
 window.__startGame=function(){
     const sp=document.getElementById('splash'); if(sp) sp.style.display='none';
     try{
-        let dn=null; try{dn=localStorage.getItem('cc_district');}catch(e){}
+        let dn=null; try{var _mm=window.__startMode||null;if(_mm&&_mm.type==='district'&&_mm.district)dn=_mm.district;else if(_mm&&_mm.type==='coord')dn='@coord';else if(_mm&&_mm.type==='all')dn=null;else dn=(typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district');}catch(e){ try{dn=localStorage.getItem('cc_district');}catch(e2){} }
         if(dn&&typeof buildCheckpointRoute==='function'){
-            if(typeof applyDistrictSpawn==='function') applyDistrictSpawn();
+            try{if(dn==='@coord'&&window.__startMode&&window.__startMode.type==='coord'&&isFinite(window.__startMode.x)&&isFinite(window.__startMode.z)&&typeof ensureVirtualDistrict==='function')ensureVirtualDistrict(window.__startMode.x,window.__startMode.z);}catch(e){} if(typeof applyDistrictSpawn==='function') applyDistrictSpawn();
             CHECKPOINT_ROUTE=buildCheckpointRoute();
             for(const cp of checkpoints){ scene.remove(cp); }
             checkpoints.length=0; currentCheckpoint=0; lap=1; score=0;
@@ -7627,7 +8291,7 @@ window.__startGame=function(){
                 for(let i=0;i<24;i++){
                     const a=Math.random()*Math.PI*2, r=130+Math.random()*70;
                     const tx=playerCar.position.x+Math.cos(a)*r, tz=playerCar.position.z+Math.sin(a)*r;
-                    if(!withinDistrict(tx,tz,10)) continue;
+                    if(!withinSelectedDistrict(tx,tz,10)) continue;
                     if(circleHitsBuilding({x:tx,z:tz}, POLICE_RADIUS+0.6)) continue;
                     if(bridgeHeadroom(tx,tz)<2.6) continue;
                 if(stairBlockAt(tx,tz)) continue;
@@ -7642,7 +8306,7 @@ window.__startGame=function(){
         }
     }catch(e){}
     try{ if(typeof gameEnded!=='undefined'&&gameEnded&&typeof restartGame==='function') restartGame(); }catch(e){}
-    try{ if(typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} // v93
+    
     if(!window.__animOn){ window.__animOn=true; requestAnimationFrame(animate); }
 };
 const SKIN_HEX={blue:0x1976d2,red:0xc02828,gold:0xd4af37,black:0x141416,chrome:0xc9ccd2};
@@ -7676,7 +8340,10 @@ function trName(s){
     if(L==='uk') return s;
     s=String(s);
     try{
+        try{if(s==='Одеська область'){var _om={ru:'Одесская область',en:'Odesa Oblast',de:'Oblast Odessa',fr:'Oblast d’Odesa',es:'Óblast de Odesa',it:'Oblast di Odessa',zh:'敖德萨州',ja:'オデーサ州',ar:'مقاطعة أوديسا',hi:'ओडेसा ओब्लास्ट'}[L];if(_om)return _om;}}catch(e){}
+        if(L==='ru'){try{var _rp={'Київський район':'Киевский район','Київський':'Киевский','Приморський район':'Приморский район','Приморський':'Приморский','Пересипський район':'Пересыпский район','Пересипський':'Пересыпский','Хаджибейський район':'Хаджибейский район','Хаджибейський':'Хаджибейский'}[s];if(_rp)return _rp;}catch(e){}}
         if(typeof DISTR!=='undefined'&&DISTR){ const _dd=DISTR[L]||null; if(_dd&&_dd[s]!==undefined) return _dd[s]; }
+        try{var _nk='';try{_nk=String(s).replace(/ +район$/,'').trim();}catch(e){}if(_nk&&_nk!==s){try{if(L==='ru'){var _rp2={'Київський':'Киевский','Приморський':'Приморский','Пересипський':'Пересыпский','Хаджибейський':'Хаджибейский'}[_nk];if(_rp2)return _rp2;}}catch(e){}try{if(typeof DISTR!=='undefined'&&DISTR){var _dd2=DISTR[L]||null;if(_dd2&&_dd2[_nk]!==undefined)return _dd2[_nk];}}catch(e){}}}catch(e){}
         if(s==='Одеса'&&typeof CITYN!=='undefined'&&CITYN&&CITYN[L]) return CITYN[L];
     }catch(e){}
     if(L==='ru'){ return s.replace(/[\u0456\u0457\u0454\u0491\u0406\u0407\u0404\u0490]/g,ch=>({'\u0456':'\u0438','\u0406':'\u0418','\u0457':'\u0439\u0438','\u0407':'\u0419\u0438','\u0454':'\u0435','\u0404':'\u0415','\u0491':'\u0433','\u0490':'\u0413'}[ch]||ch)); }
@@ -7795,6 +8462,8 @@ function renderGarage(){
 }
 function b64F32(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Float32Array(u.buffer); }
 function b64U32(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Uint32Array(u.buffer); }
+function b64U16(b){ const s=atob(b); const u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return new Uint16Array(u.buffer); }
+MODELS.stop={"p":"k9b6PzlmHj5Kj32/Tg37P+BMwD+Y+ny/CYP6PzfvIj6Eh1O/8kL6P6MBDz6ATxW+bN/6P1bK+D4GrX6/vL/6PzkC0D9Df0y/YcD6PwwA0D8+JSm+tZXtP7U94z1xnEi/AoPuP4mjsD0yNSy+F+jqP04w+D65EX+/rXXqP27jvz/Hc32/9/HqP9+yHD4b5n2/6DPrP+Yb0D8wuky/7S/rP2Ab0D9ycii+Jer6PxhyMz5vcnI9dhD7P4MIwT8cFUY9DPL6P85s/z4bsIQ9tg/7P1mhwj/e4mO/9hnmP6JRAT9VFLM9YePjP7ZtvT9k5rE92NnkP2AAUT6oFq89WB/qP5Mtwj+SsWO/Yaz6P/Sgzz9dYn6//1DrP2u1zz+Mk36/tq/6P7izzz/KVaE9J03rP3TIzz8w5KI989/6PwZVYD+Jan6/Cxz6P/quDz560vS+osH6P2Pxzz9a/ua+EM7tP32itT1FVvm+wtbqPwZVYD8l3H6/viTrPwsR0D9b/ua+Je76P690YD8kY4Q92Qr7P08fxD/i2QW/KBjmPwuHXT/c4rI9PCbqP7YmxD8saAa/KDvqPw94xD9/BwO+hQ37P3CCxD+UvQS+z9/6P09HlD+yZn6/39bqP2w0lD8M2H6/Be76P+A7kz+5R4Q9whfmP4H3jz/p17I9Guj6P84oBT/ISmm/QUTqP4iIBT9kRWm/zN/6P73OYD9CnGm/ZD7qP4W7YD8+i2m/t9/6P8iDkT/cmWm/dT7qP1gzkT/IiGm/+Nf5P3dvBT/RyQ2++Nf5PwvZYT/RyQ2++Nf5P3ZvBT+bcgu/+Nf5PwrZYT+bcgu/+Nf5P69+kT/RyQ2++Nf5P69+kT+bcgu/3GvpP3ZvBT/RyQ2+22vpPwrZYT/SyQ2+3GvpP3ZvBT+bcgu/3GvpPwrZYT+bcgu/22vpP69+kT/SyQ2+22vpP69+kT+bcgu/keLxP9SvDDrK9/a+kOLxP7SVEjrgnYi+XRQGwFzZA0CZ4Ys/NzMGwMsUC0Caslc/DkcGwHiSFEDA2/U+uzwGwNYtF0B/4ha+DkcGwHaSFEDeuPW+NzMGwFYUC0CGpFe/XBQGwPfYA0BS2ou/uxQGQFvZA0Cb4Ys/bjMGQMkUC0Cfslc/FEcGQHeSFEDI2/U+4DwGQNYtF0Bs4ha+FEcGQHaSFEDXuPW+bjMGQFcUC0CApFe/uxQGQPjYA0BQ2ou/OOC2v2a/C0BEYF2/N+S2v4F9FEDAy/m+N+S2v9LVF0AEWxe+OOS2v6Z9FECR7Pk+OuC2v1TIC0B/Ll0/aJm4v4weA0DjGo+/aZm4v+AgA0DjGo8/ZYy4P4oeA0DiGo+/XnW2P2O/C0A8YF2/33y2P4B9FEC+y/m+4Hy2P9HVF0AEWxe+43y2P6Z9FECP7Pk+YnW2P1PIC0B/Ll0/ZYy4P+AgA0DjGo8/ujwGwJT/FkCGf0k+4TwGQJT/FkCYf0k+vF+JvF9oCkDOE1C/UKyYvCWNEkAp5PS+y8aPvC5BFUClGRi+IU+cvDyIEkCRzvQ+OOS2v16oF0A2IEo+g6CIvE5gCkDubFA/jrlevB4lA0CqRIc/gvVjvI1VA0Bak4i/4ny2P12oF0A0IEo+sT6RvKwQFUAPqkk+RtXov2e/C0BGYF2/hFIGwKQXEUAQuTY/hFIGwIIXEUCPqDa/hFIGQKMXEUASuTY/hFIGQIMXEUCNqDa/SdXov1PIC0B/Ll0/79nov6Z9FECR7Pk+8Nnov9LVF0AFWxe+79nov4F9FEDAy/m+p6pHv2W/C0BCYF2/vLxGP2O/C0A9YF2/c+rpv60mA0BlEI+/hK1Hv4B9FEDAy/m+Z8dGP4B9FEC+y/m+3+q2v2uhEEAKBDW/hK1Hv9LVF0AEWxe+aMdGP9HVF0AEWxe+ha1Hv6Z9FECR7Pk+a8dGP6Z9FECQ7Pk+qapHv1TIC0B/Ll0/wrxGP1PIC0B/Ll0/4Oq2v+WkEEBa+zQ/JXOFv/JtAECysY0/9XSFP/JtAECzsY0/4oVKv9EmA0BtEI+/WWFKP9AmA0BrEI+/durpvycpA0DQD48/5IVKv00pA0DZD48/WmFKP00pA0DZD48/9nSFP5pyAEDPmY2/LHOFv5pyAEDPmY2/1dzpP6omA0BiEI+/mH7oP2K/C0A6YF2/HYboP4F9FEC9y/m+YYm2P2mhEEAFBDW/H4boP9LVF0AEWxe+IYboP6Z9FECP7Pk+n37oP1PIC0B/Ll0/ZYm2P+SkEEBZ+zQ/1dzpPycpA0DQD48/IYboP12oF0AzIEo+8Nnov16oF0A2IEo+1NiovAfcD0Bjby6/ha1Hv16oF0A3IEo+asdGP12oF0A1IEo+AjuyvC7cD0BYii4/qpLoP+SkEEBZ+zQ/pJLoP2ihEEAEBDW/suHov2uhEEAKBDW/s+Hov+WkEEBa+zQ/LNlGP2mhEEAGBDW/S7JHv2uhEEAJBDW/SrJHv+WkEEBZ+zQ/MtlGP+WkEEBZ+zQ/b3OFvwSrBkBLzFo/bnOFv9x0EkAf0vQ+e3OFv8d0EkD+xPS+f3OFvzSuBkBzqlq/enOFv2XaDUBSUQg/fHOFv7jaDUCqPgi/fHOFv+e1D0DGMi2/e3OFvzu1D0C7QS0/qvEFwBt6DkA13gc/rPEFwBl6DkDEzAe/lDCSPHpiCkCUCVA/YDmhPHd6EkALFvU+8KWSPPYVFUCZ+xW+akmlPJ50EkAZ5PS+o1uRPPtlCkBsB1C/ZS5vPGtDA0DzFYk/cmtpPIAtA0CDQoe/85gXPIPcDUDoXgg/VCeRPHTrFEADn0k+j5gXPNbcDUA/TAi/7PcJvHTYDUDYRAg/WfYJvMrYDUA6Mgi/HWPGPFq2D0DaQi0/t5vTPLe0D0D7MS2/mXWFPwWrBkBMzFo/lXWFP9x0EkAf0vQ+lHWFP8Z0EkD/xPS+mXWFPzSuBkB0qlq/lXWFP2baDUBTUQg/lHWFP7jaDUCrPgi/lXWFP+i1D0DGMi2/lXWFPzy1D0C8QS0/t/IFQBt6DkC3zAe/uPIFQBl6DkBB3gc/Ap5uvwUTyD6PXSa+I1OtvwUTyD4tPkK+BqBuvwUTyD71PKS+PFWtPwUTyD4tPkK+NaJuPwUTyD6PXSa+OKRuPwUTyD71PKS+iGIGOAUTyD4ESCa+Z14GOAUTyD6ha6S+hGmovwUTyD6f26O+nmuoPwQTyD6f26O+zRsCvwUTyD5nTSa+ACACPwUTyD5nTSa+mxwCvwUTyD72X6S+ziACPwUTyD72X6S+7AKSvwkw4j5zsQG+k/eXvwUTyD4sIaS+BLKRPxIN4z7CMv+9rPmXPwQTyD4sIaS+QwyTP5kBTj+2MZS9VFWTv1LFTT+aQZa9dsyFvyseiT0vUhm97aqFvwAAAAB2IQC9+TmFv/0YTzdYLQY979yKv86UCj6DM4g9wdOFv6Otuz8hghi9hHOFv5473D9A1Bq9hHOFv2NJ3D8iNhA9C/OPv/P7vj/DJ7o9U3CHvzuqXj9CoDE9EdSFv2QHmT9k6Ri99miJvzgyCj8yFUU9a3CHv4T8lz/4gDE9g3OFv6xi9D/0sYC/g3OFv1kx5z++n+u+g3OFvzON8D8KmFO/g3OFv6ti9D+7uoA/g3OFv1gx5z/bwus+g3OFvzON8D+YqVM/SUCMPws8Cz4vjIo9fYyFP3RQTjeSsQk9q2CFP2+ktjRfD/q83EqFP3COjD0txRW9O9CRP68Gvz+g4rs9nXWFP5473D8i7Rs9nXWFP2NJ3D8/HQ+9nXWFP6Otuz9QOBG93Z2HP6amXj/nDjo9EmaJP7QfCj+zoE093Z2HP8/vlz8f7jk9nnWFP2UHmT+nmhG9nXWFP6xi9D+7uoA/nXWFP1kx5z/bwus+nXWFPzON8D+YqVM/nXWFP6xi9D/0sYC/nXWFP1gx5z++n+u+nXWFPzON8D8KmFO/E43NvbSWuj/0Oo090+zdvbsfvT/c1hG8s1jAPU0Duz8xBJE9LgzMPS4lvT8E0xW8V7Dmv1m2WD5ynvC+sLDmv+FWAj+XlkG/pbDmvyctXj5zYT6/qrDmv8IlvT/6wD6/V7Dmvwbuvz/p4vC+tNHjv0R4vT95XaU98K/mv49OwD91Wve9+cTjv49zXT6TOaU9Sk/kv4exBD96Pac97a/mv+7LVj4w+ve9lLDmv5q+Wz8KnkG/llvkv2y9Wz8c3ac9lLDmv6IMjj+1nEG/CFvkvxhYjT8S1Kc9NK+HPa1saz6fOM49fORav+mZcD58ys49qZ5aP2jwbj7aOM49mhYLv2ThYD6Zlck9Dmy9v1fPWT4VOM49BuS/P13FWT6KNc49C4tbvy+Buz9evc49Z0dbP1W6uz/xOM49qxYLv8mcvz+Ylck9cq69vzACwD8fOM49+QnAP1sDwD+fNc49VLDmvxKvAT/SiN29VLDmvxOvAT94s/m+VLDmv3+oWz/SiN29VLDmv3+oWz94s/m+VbDmv8qTjT/SiN29VLDmv8qTjT94s/m+zRsNvUuwBj/eOc49b4WcvTctcz7dOc49FV8FvT7YWz/eOc49TCDKv4XgAT/fOc49nC1jvyjjBj/eOc49AyxjP7PaBj/eOc49KSjHP4XgAT/fOc49TCDKv9S5Wz/fOc49KSjHP9S5Wz/fOc49dahjP+LOWz/eOc49pKtjvwPbWz/eOc49NAUGvTJJkj/eOc49TSDKv8KPjT/fOc49KSjHP8KPjT/fOc49rKtjv+F+kj/eOc49bKhjP9B4kj/eOc49SQACPcjdWz/eOc49UaUCPY+0kj/eOc496BINPZUXBz/eOc49","i":"HQAbAAIAHQACAAcAAwAbAB0AAwAdAAgAEQAhABwAEQAcAAUAHAAhACUAHAAlAAYABAAaAB4ABAAeAAkAJgABAAoAJgAKACcAHgAaACYAHgAmACcABQAcAB8ABQAfAAwAHwAcAAYAHwAGAA0AHwAjABUAHwAVAAwAJAAjAB8AJAAfAA0AIgAgABAAIgAQABIAEwAPACgAEwAoACkAKAAgACIAKAAiACkAAgAAAAsAAgALAAcAAAAEAAkAAAAJAAsAAQAWABcAAQAXAAoAFwAWAAUAFwAFAAwAEQAWAAEABQAWABEAFwAVAAoAFQAXAAwAEgAQAA4AEgAOABQADgADAAgADgAIABQADQAGABgADQAYABkAGQAYAA8AGQAPABMAGAAGACUAGAAlAA8AJAANABkAJAAZABMAKgAsABoAKgAaAAQAGgAsAC4AGgAuACYALgARAAEALgABACYAHgAtACsAHgArAAkACgAVAC8ACgAvACcALwAtAB4ALwAeACcAIQARABUAIQAVACMAJQAhACMAJQAjACQAFQARAC4AFQAuAC8ALgAsAC0ALgAtAC8ALQAsACoALQAqACsABwACABsABwAbAB0AHQAbAAMAHQADAAgAKAAPABMAKAATACkAIgAgACgAIgAoACkAEAAgACIAEAAiABIAKwAqAAIAKwACAAcAAgAqAAQAAgAEAAAACgABABYACgAWABcACQArAAcACQAHAAsACAADAA4ACAAOABQADgAQABIADgASABQAGAAPABMAGAATABkADwAlACQADwAkABMAAQARABYAFgARAAUABgAlAA8ABgAPABgAEwAkAA0AEwANABkAMQAgACgAMQAoADQAKAAPACUAKAAlADQAEAAgADEAEAAxADAAMAAyABsAMAAbAAMAMgAqAAIAMgACABsADgAQADAADgAwAAMAMQAzADIAMQAyADAAJQAhADUAJQA1ADQANQAzADEANQAxADQAIQARAC4AIQAuADUALgAsADMALgAzADUAMwAsACoAMwAqADIANgASABQANgAUAAgAOAA5ADcAOAA3ADYAKwAtADkAKwA5ADgALwAVACMALwAjADsAOQAtAC8AOQAvADsANwA5ADsANwA7ADoAOwAjACQAOwAkADoANwAiABIANwASADYAJAATACkAJAApADoAKQAiADcAKQA3ADoAHQA4ADYAHQA2AAgABwArADgABwA4AB0ACAADABsACAAbAB0AGwACAAcAGwAHAB0APAAIAD0APQAIADwAPAAIAB0ABwAdADwAPAAdAAcACAA8AB0AjABYAIsAjACLAJQAiwBGAGkAiwBpAJQAaQBHAIoAaQCKAJQAigBXAIwAigCMAJQAZABXAIoAZACKAI4AigBHAFsAigBbAI4AiQBWAGQAiQBkAI4AWwBIAIkAWwCJAI4AhwBVAFYAhwBWAIkASABJAIcASACHAIkAhgBUAIgAhgCIAJUAiABVAIcAiACHAJUAhwBJAGoAhwBqAJUAagBKAIYAagCGAJUARQBGAIsARQCLAI0AiwBYAFkAiwBZAI0AdABMAGYAdABmAJYAZgBDAGgAZgBoAJYAaABCAG4AaABuAJYAbgBNAHQAbgB0AJYATgBNAG4ATgBuAG0AbgBCAEEAbgBBAG0AbABPAGAAbABgAI8AWgBAAGwAWgBsAI8AYABOAG0AYABtAI8AbQBBAFoAbQBaAI8AawBQAHsAawB7AJcAewBPAGwAewBsAJcAbABAAGcAbABnAJcAZwA/AGsAZwBrAJcAUgBQAGsAUgBrAIAAawA/AD4AawA+AIAARABDAGYARABmAHEAZgBMAFEAZgBRAHEAUwBUAIYAUwCGAIUAhgBKAEsAhgBLAIUAhQBLAIMAhQCDAH8AgwBjAH8AfwBTAIUAhABEAHEAhABxAH4AcQBRAH4AYwCEAH4AYwBcAHAAYwBwAH8AcABUAFMAcABTAH8AUQBMAG8AUQBvAH4AbwBcAGMAbwBjAH4AiABUAHAAiABwAJgAcABcAJAAcACQAJgAkABdAHMAkABzAJgAcwBVAIgAcwCIAJgAbwBMAHQAbwB0AJkAdABNAHIAdAByAJkAcgBdAJAAcgCQAJkAkABcAG8AkABvAJkAVgBVAHMAVgBzAHYAcwBdAF4AcwBeAHYAcgBNAE4AcgBOAHUAXgBdAHIAXgByAHUAYABPAHcAYAB3AJEAdwBfAGUAdwBlAJEAeABXAGQAeABkAJIAZQBfAHgAZQB4AJIAZABWAHYAZAB2AJIAdgBeAGUAdgBlAJIAdQBOAGAAdQBgAJEAZQBeAHUAZQB1AJEAewBQAHkAewB5AJoAeQBhAJMAeQCTAJoAkwBfAHcAkwB3AJoAdwBPAHsAdwB7AJoAegBYAIwAegCMAJsAjABXAHgAjAB4AJsAeABfAJMAeACTAJsAkwBhAHoAkwB6AJsAYgBhAHkAYgB5AIEAeQBQAFIAeQBSAIEAWQBYAHoAWQB6AIIAegBhAGIAegBiAIIAgAA+AHwAgAB8AIEAfABiAIEAgQBSAIAAfQBFAI0AfQCNAIIAjQBZAIIAYgB9AIIAkwBfAHgAkwB4AJsAeABXAIwAeACMAJsAewBPAHcAewB3AJoAdwBfAJMAdwCTAJoAYABOAHUAYAB1AJEAdQBeAGUAdQBlAJEAdgBWAGQAdgBkAJIAZQBeAHYAZQB2AJIAZABXAHgAZAB4AJIAeABfAGUAeABlAJIAdwBPAGAAdwBgAJEAZQBfAHcAZQB3AJEATgBNAHIATgByAHUAcgBdAF4AcgBeAHUAcwBVAFYAcwBWAHYAXgBdAHMAXgBzAHYAkABdAHIAkAByAJkAcgBNAHQAcgB0AJkAiABVAHMAiABzAJgAcwBdAJAAcwCQAJgAjQBFAH0AjQB9AIIAfQBiAIIAggBZAI0AfAA+AIAAfACAAIEAgABSAIEAYgB8AIEAYwBcAG8AYwBvAH4AbwBMAFEAbwBRAH4AUwBUAHAAUwBwAH8AcABcAGMAcABjAH8AVACIAJgAVACYAHAAmACQAFwAmABcAHAAmQB0AEwAmQBMAG8AXACQAJkAXACZAG8AZwBAAGwAZwBsAJcAbABPAHsAbAB7AJcAbQBOAGAAbQBgAI8AWgBBAG0AWgBtAI8AYABPAGwAYABsAI8AbABAAFoAbABaAI8AbgBNAE4AbgBOAG0AQQBCAG4AQQBuAG0AdABNAG4AdABuAJYAbgBCAGgAbgBoAJYAUQBMAGYAUQBmAHEAZgBDAEQAZgBEAHEATAB0AJYATACWAGYAlgBoAEMAlgBDAGYAcQBEAIQAcQCEAH4AhABjAH4AfgBRAHEAgwBLAIUAgwCFAH8AhQBTAH8AYwCDAH8AlwB7AFAAlwBQAGsAPwBnAJcAPwCXAGsAPgA/AGsAPgBrAIAAawBQAFIAawBSAIAAUgBQAHkAUgB5AIEAeQBhAGIAeQBiAIEAUAB7AJoAUACaAHkAmgCTAGEAmgBhAHkAmwCMAFgAmwBYAHoAYQCTAJsAYQCbAHoAYgBhAHoAYgB6AIIAegBYAFkAegBZAIIASwBKAIYASwCGAIUAhgBUAFMAhgBTAIUAlQCIAFQAlQBUAIYASgBqAJUASgCVAIYAagBJAIcAagCHAJUAhwBVAIgAhwCIAJUAVgBVAIcAVgCHAIkAhwBJAEgAhwBIAIkAZABWAIkAZACJAI4AiQBIAFsAiQBbAI4AigBXAGQAigBkAI4AWwBHAIoAWwCKAI4AjABXAIoAjACKAJQAigBHAGkAigBpAJQAWQBYAIsAWQCLAI0AiwBGAEUAiwBFAI0AWACMAJQAWACUAIsAlABpAEYAlABGAIsAnACgAJ0AngChAJ8AnQCgAJwAnwChAJ4AngCfAKIAnACdAKMAnQCcAKMAnwCeAKIAQABnAD8ApABAAD8AQwBCAKUAaABCAEMAQACkAD8AQAA/AGcAQwBCAGgAQwClAEIAYQCwAF8AXQCxAFwApwCtAKYAqgCvAKkApwBfALAApwCwAK0ArQCwAGEArQBhAKYArgCoAF4ArgBeAGUAXwCuAGUArgBfAKcAqQBdAKgAqABdAF4AXACxAK8AXACvAKoAsQBdAKkAsQCpAK8ApgBhAGIApgBiAKsAYwBcAKoAYwCqAKwArACqAFwArABcAGMAqQBdAJAAqQCQALMAkABcAKoAkACqALMAXgBdAKkAXgCpAKgArgCnAF8ArgBfAGUAXgCoAK4AXgCuAGUApgBhALIAXwCnALIAXwCyAJMAsgBhAJMAYgBhAKYAYgCmAKsAXQBcAJAAYQBfAJMApwCmALIAqgCpALMAtAC4ALUAtgC5ALcAtQC4ALQAtwC5ALYAtgC3ALoAtAC1ALsAtQC0ALsAtwC2ALoArABjAH4AfwBjAKwAfgCsAGMAYwCsAH8AfwCsAGMAYwCsAH4AfgBjAKwArABjAH8ASQBqAEoAvABJAEoARgBHAL0AaQBHAEYASQC8AEoASQBKAGoARgBHAGkARgC9AEcAgQCrAGIAYgCrAIIAggBiAKsAqwBiAIEAgQBiAKsAqwBiAIIAxADFAMsAxADLAMkAywDDAMIAywDCAMkAvgDAAMoAvgDKAMgAygDFAMQAygDEAMgAxADFAMoAxADKAMgAygDAAL4AygC+AMgAwgDDAMsAwgDLAMkAywDFAMQAywDEAMkAwADMAM0AzAC/AM0AvwDGAM0AzADAAL4AzwDHAMEAwQDOAM8AzgDDAM8AwgDDAM4AwwDOAM8AzgDBAM8AwQDHAM8AzgDDAMIAzQDGAL8AvwDMAM0AzADAAM0AvgDAAMwA0QDaAN0A0QDdANsA3QDZANYA3QDWANsA0gDVANwA0gDcAMwA3ADaANEA3ADRAMwA2gDRANsA2gDbAN0A2wDWANkA2wDZAN0A1QDSAMwA1QDMANwAzADRANoAzADaANwA0wDUANUA0wDVANIA1ADTANIA1ADSANUA1gDZANgA1gDYANcA2QDWANgA2ADWANcA4ACEAN4A3gCEAOAA4ACEAJ8A3wDgAJ8AhADgAJ8A4ADfAJ8A4wB8AOEA4QB8AOMA4wB8AJwA4gDjAJwAfADjAJwA4wDiAJwA7ADQAO8A7ADvAO4A7wDrAOgA7wDoAO4A5ADnAM4A5ADOAO0AzgDQAOwAzgDsAO0A7ADQAM4A7ADOAO0AzgDnAOQAzgDkAO0A6ADrAO8A6ADvAO4A7wDQAOwA7wDsAO4A5QDmAOcA5QDnAOQA5gDlAOQA5gDkAOcA6ADrAOoA6ADqAOkA6gDrAOgA6gDoAOkA8gB9APAA8AB9APIA8gB9ALQA8QDyALQAfQDyALQA8gDxALQA9QCDAPMA8wCDAPUA9QCDALcA9AD1ALcAgwD1ALcA9QD0ALcA+QD4APYA+QD2APcA+QD3APYA+QD2APgACAELAQkBCwHVAAkB1QALAQkBCwEIAQkB2QAQAQ4BEAH4AA4B+AAQAQ4BEAHZAA4B/QD+ABgB/QAYAQYBGAEWAQQBGAEEAQYBBAEWARQBBAEUAfsAAwETAQIBAwECAQEB+gAUARMB+gATAQMB+wAUAfoA+wD6APwAEwEVAQUBEwEFAQIBFwEAAf8AFwH/AAcBBQEVARcBBQEXAQcBFQEWARgBFQEYARcBGAH+AAABGAEAARcBFAEWARUBFAEVARMB+gAUAfsA+gD7APwABQEVARMBBQETAQIB/wAAARcB/wAXAQcBFwEVAQUBFwEFAQcBFQEWARQBFQEUARMBAAH+ABgBAAEYARcBGAEWARUBGAEVARcBFAEWAQQBFAEEAfsAGAH+AP0AGAH9AAYBBAEWARgBBAEYAQYBAgETAQMBAgEDAQEBEwEUAfoAEwH6AAMBEQHZAN0AEQHdACUB3QDaACAB3QAgASUBIAEFAQcBIAEHASUBBwH/ABEBBwERASUBAgEFASABAgEgARwBIAHaANwAIAHcABwB/wARAdkA/wDZABEB1QDcAB0B1QAdAQkBHQEZARoBHQEaAQkBCQEMAdUAHgHtAOQAHgHkAAoBGgEZAR4BGgEeAQoBDQEUAAoBCgHkAA0BCQEBAQwBHAHcANUAHAHVAAwB1QAMAQEB1QABAQwBAQECARwBAQEcAQwB7QDsACEB7QAhAR8BIQEiABIAIQESAB8B7gDoABIB7gASASYBEgETACkAEgEpACYBKQAiACEBKQAhASYBIQHsAO4AIQHuACYB2QARAQ4BEQH/AA4BDwETABIBEgHoAA8B5ADtAB8B5AAfAQ0BHwESABQAHwEUAA0BGQEbASIBGQEiAR4BIgHsAO0AIgHtAB4B3ADaACMB3AAjAR0BIwEbARkBIwEZAR0B3QDZAA4B3QAOAScBDgH2ACQBDgEkAScBJAEbASMBJAEjAScBIwHaAN0AIwHdACcBDwHoAO4ADwHuACgB7gDsACIB7gAiASgBIgEbASQBIgEkASgBJAH2AA8BJAEPASgB1QDcABwB1QAcAQwBHAECAQEBHAEBAQwBAQEMAdUAAQHVAAwB2QARAf8A2QD/ABEBGQEbASMBGQEjAR0BIwHaANwAIwHcAB0B7QDsACIB7QAiAR4BIgEbARkBIgEZAR4B7gDoAA8B7gAPASgBDwH2ACQBDwEkASgBJAEbASIBJAEiASgBIgHsAO4AIgHuACgBDgHZAN0ADgHdACcB3QDaACMB3QAjAScBIwEbASQBIwEkAScBJAH2AA4BJAEOAScBDgERAdkAEgETAA8BDwHoABIBDgH/ABEB3ADaACAB3AAgARwBIAEFAQIBIAECARwB3QDZABEB3QARASUBEQH/AAcBEQEHASUBBwEFASABBwEgASUBIAHaAN0AIAHdACUBHwHtAOQAHwHkAA0BFAASAB8BFAAfAQ0BEgAiACEBEgAhAR8BIQHsAO0AIQHtAB8BEgHoAO4AEgHuACYB7gDsACEB7gAhASYBIQEiACkAIQEpACYBKQATABIBKQASASYB5ADtAB4B5AAeAQoBHgEZARoBHgEaAQoBHQHcANUAHQHVAAkB1QAMAQkBGgEZAR0BGgEdAQkBDAEBAQkBCgEUAA0BDQHkAAoBGwEpASsBGwErARkBKwEIARoBKwEaARkB9gD4ACoB9gAqASQBKgEpARsBKgEbASQBGwEpASoBGwEqASQBKgH4APYAKgH2ACQBGgEIASsBGgErARkBKwEpARsBKwEbARkB"};
 /*@XINLINE:models_trains*/
 /*@XINLINE:models_cars_heli*/
 const MODEL_FLIP={};
@@ -7958,7 +8627,9 @@ window.__startGame=function(){ try{audioInit();}catch(e){}
         const de=document.documentElement;
         if(de.requestFullscreen&&!document.fullscreenElement){ const r=de.requestFullscreen(); if(r&&r.catch)r.catch(()=>{}); }
         if(screen.orientation&&screen.orientation.lock){ try{ const lr=screen.orientation.lock('landscape'); if(lr&&lr.catch)lr.catch(()=>{}); }catch(e){} }
-    }catch(e){} try{hideSettings();}catch(e){} try{window.__hit10=false; stopCountdown();}catch(e){} try{statDistrict();}catch(e){} _sg0(); try{ if(typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} paused=false; try{ setTimeout(function(){ try{ if(window.__spawnXY&&typeof applyCoordSpawn==='function') applyCoordSpawn(); }catch(e){} },600); }catch(e){} /*v100*/ try{writeSave();}catch(e){} }; /*v94*/
+    }catch(e){} try{hideSettings();}catch(e){} try{window.__hit10=false; stopCountdown();}catch(e){} try{statDistrict();}catch(e){} _sg0(); try{var _gd=null;try{_gd=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){}if(!(_gd&&_gd!=='@coord')&&typeof applyCoordSpawn==='function')applyCoordSpawn();}catch(e){} paused=false; try{ setTimeout(function(){ try{var _gd=null;try{_gd=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){}if(!(_gd&&_gd!=='@coord')&&typeof applyCoordSpawn==='function')applyCoordSpawn();}catch(e){} },600); }catch(e){} /*v100*/
+    try{__spawnVerify();}catch(e){}
+    try{writeSave();}catch(e){} }; /*v94*/
 
 // ================= stats & achievements =================
 function statTick(dt){
@@ -8079,6 +8750,7 @@ function applyAll(){
 function gameInit(){
 // ================= init =================
 loadSave();
+SAVE.settings.lang='uk';
 applyLang(SAVE.settings.lang);
 camMode=SAVE.settings.cam||0;
 QCAP=qcapFor(SAVE.settings.quality);
@@ -8092,6 +8764,8 @@ try{applyQualityDetail();}catch(e){}
 window.addEventListener('keydown',e=>{
     if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')) return;
     if(e.code==='KeyC'&&!e.repeat){ try{toggleCam();}catch(err){} }
+    if(e.code==='KeyI'&&!e.repeat){ try{toggleDataPanel();}catch(err){} }
+    if(e.code==='KeyM'&&!e.repeat){ try{cycleMinimapZoom();}catch(err){} }
     if(e.code==='Escape'&&!e.repeat){
         try{
             const p=document.getElementById('settings');
@@ -8109,7 +8783,7 @@ window.__gameReady=true;
 // ================= SAVE =================
 const SAVE_KEY='carChaseSaveV1';
 let SAVE=null;
-function saveDef(){ return {settings:{music:70,sfx:80,siren:70,engine:70,crash:80,quality:3,lang:'uk',cam:0,hint:'easy',musicOn:true,sfxOn:true},stats:{dist:0,top:0,time:0,cp:0,laps:0,stars:0,lost:0,maxW:0,best:0,esc5:0,distr:[]},ach:{},inv:{skins:['blue'],codes:[],curCar:'old',turbo:false,ghost:false,cur:'blue'}}; }
+function saveDef(){ return {settings:{music:70,sfx:80,siren:70,engine:70,crash:80,quality:(PERF_LOW?1:3),lang:'uk',cam:0,hint:'easy',musicOn:true,sfxOn:true},stats:{dist:0,top:0,time:0,cp:0,laps:0,stars:0,lost:0,maxW:0,best:0,esc5:0,distr:[]},ach:{},inv:{skins:['blue'],codes:[],curCar:'old',turbo:false,ghost:false,cur:'blue'}}; }
 function loadSave(){ try{ const s=JSON.parse(localStorage.getItem(SAVE_KEY)); if(s&&s.settings&&s.stats&&s.inv){ SAVE=s; if(!SAVE.inv.skins.includes('blue'))SAVE.inv.skins.unshift('blue');
         if(!SAVE.inv.curCar)SAVE.inv.curCar='old';
         if(SAVE.settings.siren===undefined)SAVE.settings.siren=70;
@@ -8131,17 +8805,17 @@ let QCAP=1.5;
 
 // ================= LANG =================
 const LANG={
-uk:{settings:'Налаштування',music:'Музика',sfx:'Звуки',quality:'Якість графіки',qLow:'Низька',qMed:'Середня',qHigh:'Висока',qUltra:'Ультра',camera:'Камера',chase:'Ззаду',cockpit:'Від водія',lang:'Мова гри',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активувати',badCode:'Невірний код',coordBad:'Координати поза картою: ',garage:'Гараж',model:'Модель',color:'Колір',resume:'До гри',exit:'Вийти',export:'Зберегти',import:'Завантажити',achT:'Досягнення',speed:'Швидкість',kmh:'км/год',score:'Очки',cp:'Чекпоінт',lap:'Коло',police:'Поліція',m:' м',here:'ви тут',scoreIs:'Рахунок:',gameover:'Гру закінчено',license:'Позбавлення прав водія',retry:'Ще раз',loading:'Завантаження…',ready:'Готово! Можна грати',play:'Грати',distStart:'Район старту',allCity:'Вся Одеса',starPlus:'Увага! +1 зірка розшуку.',starMinus:'-1 зірка розшуку.',help:'W/S — газ/гальма, A/D — кермо.<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.',tagline:'погоня • розшук • чекпоїнти',fsHint:'Натисни ESC, щоб вийти з повноекранного режиму',bonus500:'Бонус +500 за серію!',newSkin:'Нова машинка: ',achUnlock:'Досягнення: ',skin_blue:'Синя',skin_red:'Червона',skin_gold:'Золота',skin_black:'Чорна',skin_chrome:'Хром'},
-en:{settings:'Settings',music:'Music',sfx:'Sounds',quality:'Graphics',qLow:'Low',qMed:'Medium',qHigh:'High',qUltra:'Ultra',camera:'Camera',chase:'Chase',cockpit:'Driver',lang:'Language',bonus:'Bonus code',bonusPh:'Enter code…',redeem:'Redeem',badCode:'Wrong code',coordBad:'Coords out of map: ',garage:'Garage',model:'Model',color:'Color',resume:'Resume',exit:'Exit',export:'Save',import:'Load',achT:'Achievements',speed:'Speed',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Lap',police:'Police',m:' m',here:'here',scoreIs:'Score:',gameover:'Game over',license:'License revoked',retry:'Retry',loading:'Loading…',ready:'Ready! Go play',play:'Play',distStart:'Start district',allCity:'Whole Odesa',starPlus:'Wanted! +1 star.',starMinus:'-1 wanted star.',help:'W/S — gas/brake, A/D — steering.<br>Collect checkpoints. Don\u2019t catch stars. Escape police.',tagline:'chase • wanted • checkpoints',fsHint:'Press ESC to exit fullscreen',bonus500:'Streak bonus +500!',newSkin:'New car: ',achUnlock:'Achievement: ',skin_blue:'Blue',skin_red:'Red',skin_gold:'Gold',skin_black:'Black',skin_chrome:'Chrome'},
-ru:{settings:'Настройки',music:'Музыка',sfx:'Звуки',quality:'Графика',qLow:'Низкая',qMed:'Средняя',qHigh:'Высокая',qUltra:'Ультра',camera:'Камера',chase:'Сзади',cockpit:'От водителя',lang:'Язык игры',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активировать',badCode:'Неверный код',coordBad:'Координаты вне карты: ',garage:'Гараж',model:'Модель',color:'Цвет',resume:'В игру',exit:'Выйти',export:'Сохранить',import:'Загрузить',achT:'Достижения',speed:'Скорость',kmh:'км/ч',score:'Очки',cp:'Чекпоинт',lap:'Круг',police:'Полиция',m:' м',here:'вы тут',scoreIs:'Счёт:',gameover:'Игра окончена',license:'Лишение прав',retry:'Ещё раз',loading:'Загрузка…',ready:'Готово! Можно играть',play:'Играть',distStart:'Район старта',allCity:'Вся Одесса',starPlus:'Внимание! +1 звезда розыска.',starMinus:'-1 звезда розыска.',help:'W/S — газ/тормоз, A/D — руль.<br>Собирай чекпоинты. Не лови звёзд. Уходи от полиции.',tagline:'погоня • розыск • чекпоинты',fsHint:'Нажми ESC, чтобы выйти из полноэкранного режима',bonus500:'Бонус +500 за серию!',newSkin:'Новая машинка: ',achUnlock:'Достижение: ',skin_blue:'Синяя',skin_red:'Красная',skin_gold:'Золотая',skin_black:'Чёрная',skin_chrome:'Хром',},
-fr:{settings:'Paramètres',music:'Musique',sfx:'Interface',siren:'Sirène',engine:'Moteur',crash:'Collisions',quality:'Graphismes',qLow:'Basse',qMed:'Moyenne',qHigh:'Haute',qUltra:'Ultra',camera:'Caméra',chase:'Arrière',cockpit:'Conducteur',lang:'Langue',bonus:'Code bonus',bonusPh:'Code…',redeem:'Valider',badCode:'Code invalide',coordBad:'Coordonnées hors carte : ',garage:'Garage',model:'Modèle',color:'Couleur',resume:'Reprendre',exit:'Quitter',export:'Enregistrer',import:'Charger',achT:'Exploits',speed:'Vitesse',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Tour',police:'Police',m:' m',here:'ici',scoreIs:'Score :',gameover:'Partie terminée',retry:'Rejouer',loading:'Chargement…',ready:'Prêt ! Jouez',play:'Jouer',distStart:'District de départ',allCity:'Tout Odessa',starPlus:'Recherché ! +1 étoile.',starMinus:'-1 étoile.',help:'W/S — gaz/frein, A/D — direction.<br>Ramasse les checkpoints. Ne prends pas d\u2019étoiles. Échappe à la police.',tagline:'poursuite • recherche • checkpoints',fsHint:'ESC pour quitter le plein écran',bonus500:'Bonus série +500 !',newSkin:'Nouvelle voiture : ',achUnlock:'Exploit : ',license:'Permis retiré',skin_blue:'Bleue',skin_red:'Rouge',skin_gold:'Dorée',skin_black:'Noire',skin_chrome:'Chrome'},
-de:{settings:'Einstellungen',music:'Musik',sfx:'Interface',siren:'Sirene',engine:'Motor',crash:'Kollisionen',quality:'Grafik',qLow:'Niedrig',qMed:'Mittel',qHigh:'Hoch',qUltra:'Ultra',camera:'Kamera',chase:'Hinten',cockpit:'Fahrer',lang:'Sprache',bonus:'Bonuscode',bonusPh:'Code…',redeem:'Einlösen',badCode:'Falscher Code',coordBad:'Koordinaten außerhalb der Karte: ',garage:'Garage',model:'Modell',color:'Farbe',resume:'Weiter',exit:'Beenden',export:'Speichern',import:'Laden',achT:'Erfolge',speed:'Tempo',kmh:'km/h',score:'Punkte',cp:'Checkpoint',lap:'Runde',police:'Polizei',m:' m',here:'hier',scoreIs:'Punkte:',gameover:'Spiel vorbei',retry:'Nochmal',loading:'Laden…',ready:'Fertig! Los',play:'Spielen',distStart:'Startbezirk',allCity:'Ganz Odessa',starPlus:'Gesucht! +1 Stern.',starMinus:'-1 Stern.',help:'W/S — Gas/Bremse, A/D — Lenkung.<br>Sammle Checkpoints. Fange keine Sterne. Flüchte vor der Polizei.',tagline:'Verfolgung • Fahndung • Checkpoints',fsHint:'ESC für Vollbild beenden',bonus500:'Serienbonus +500!',newSkin:'Neues Auto: ',achUnlock:'Erfolg: ',license:'Führerschein weg',skin_blue:'Blau',skin_red:'Rot',skin_gold:'Gold',skin_black:'Schwarz',skin_chrome:'Chrom'},
-es:{settings:'Ajustes',music:'Música',sfx:'Interfaz',siren:'Sirena',engine:'Motor',crash:'Choques',quality:'Gráficos',qLow:'Baja',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Cámara',chase:'Trasera',cockpit:'Conductor',lang:'Idioma',bonus:'Código',bonusPh:'Código…',redeem:'Canjear',badCode:'Código inválido',coordBad:'Coordenadas fuera del mapa: ',garage:'Garaje',model:'Modelo',color:'Color',resume:'Seguir',exit:'Salir',export:'Guardar',import:'Cargar',achT:'Logros',speed:'Velocidad',kmh:'km/h',score:'Puntos',cp:'Control',lap:'Vuelta',police:'Policía',m:' m',here:'aquí',scoreIs:'Puntos:',gameover:'Fin del juego',retry:'Otra vez',loading:'Cargando…',ready:'¡Listo! Juega',play:'Jugar',distStart:'Distrito inicial',allCity:'Toda Odesa',starPlus:'¡Buscado! +1 estrella.',starMinus:'-1 estrella.',help:'W/S — gas/freno, A/D — dirección.<br>Recoge checkpoints. No atrapes estrellas. Escapa de la policía.',tagline:'persecución • búsqueda • controles',fsHint:'ESC para salir de pantalla completa',bonus500:'¡Bonus +500!',newSkin:'Coche nuevo: ',achUnlock:'Logro: ',license:'Sin carnet',skin_blue:'Azul',skin_red:'Rojo',skin_gold:'Dorado',skin_black:'Negro',skin_chrome:'Cromo'},
-it:{settings:'Impostazioni',music:'Musica',sfx:'Interfaccia',siren:'Sirena',engine:'Motore',crash:'Urti',quality:'Grafica',qLow:'Bassa',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Telecamera',chase:'Posteriore',cockpit:'Guidatore',lang:'Lingua',bonus:'Codice',bonusPh:'Codice…',redeem:'Riscatta',badCode:'Codice errato',coordBad:'Coordinate fuori mappa: ',garage:'Garage',model:'Modello',color:'Colore',resume:'Riprendi',exit:'Esci',export:'Salva',import:'Carica',achT:'Obiettivi',speed:'Velocità',kmh:'km/h',score:'Punti',cp:'Checkpoint',lap:'Giro',police:'Polizia',m:' m',here:'qui',scoreIs:'Punti:',gameover:'Fine gioco',retry:'Riprova',loading:'Caricamento…',ready:'Pronto! Gioca',play:'Gioca',distStart:'Quartiere iniziale',allCity:'Tutta Odessa',starPlus:'Ricercato! +1 stella.',starMinus:'-1 stella.',help:'W/S — gas/freno, A/D — sterzo.<br>Raccogli i checkpoint. Non prendere stelle. Scappa dalla polizia.',tagline:'inseguimento • ricerca • checkpoint',fsHint:'ESC per uscire a tutto schermo',bonus500:'Bonus +500!',newSkin:'Nuova auto: ',achUnlock:'Obiettivo: ',license:'Patente ritirata',skin_blue:'Blu',skin_red:'Rossa',skin_gold:'Dorata',skin_black:'Nera',skin_chrome:'Cromo'},
-zh:{settings:'设置',music:'音乐',sfx:'界面',siren:'警笛',engine:'引擎',crash:'碰撞',quality:'画质',qLow:'低',qMed:'中',qHigh:'高',qUltra:'超高',camera:'相机',chase:'车尾',cockpit:'驾驶位',lang:'语言',bonus:'礼包码',bonusPh:'输入代码…',redeem:'兑换',badCode:'代码错误',coordBad:'坐标超出地图范围：',garage:'车库',model:'车型',color:'颜色',resume:'继续',exit:'退出',export:'保存',import:'读档',achT:'成就',speed:'速度',kmh:'公里/小时',score:'分数',cp:'检查点',lap:'圈',police:'警察',m:' 米',here:'这里',scoreIs:'分数：',gameover:'游戏结束',retry:'重来',loading:'加载中…',ready:'就绪！开始',play:'开始游戏',distStart:'起始区域',allCity:'整个敖德萨',starPlus:'通缉！+1 星。',starMinus:'-1 星。',help:'W/S — 油门/刹车，A/D — 方向。<br>收集检查点。别碰星星。躲避警察。',tagline:'追逐 • 通缉 • 检查点',fsHint:'按 ESC 退出全屏',bonus500:'连击奖励 +500！',newSkin:'新车：',achUnlock:'成就：',license:'吊销驾照',skin_blue:'蓝色',skin_red:'红色',skin_gold:'金色',skin_black:'黑色',skin_chrome:'铬色'},
-ja:{settings:'設定',music:'音楽',sfx:'UI',siren:'サイレン',engine:'エンジン',crash:'衝突',quality:'画質',qLow:'低',qMed:'中',qHigh:'高',qUltra:'最高',camera:'カメラ',chase:'後方',cockpit:'運転席',lang:'言語',bonus:'ボーナスコード',bonusPh:'コード…',redeem:'交換',badCode:'コード無効',coordBad:'座標がマップ範囲外です：',garage:'ガレージ',model:'車種',color:'カラー',resume:'続ける',exit:'終了',export:'保存',import:'読込',achT:'実績',speed:'速度',kmh:'km/h',score:'スコア',cp:'チェックポイント',lap:'ラップ',police:'警察',m:' m',here:'ここ',scoreIs:'スコア：',gameover:'ゲームオーバー',retry:'リトライ',loading:'読込中…',ready:'準備OK！',play:'プレイ',distStart:'開始地区',allCity:'オデーサ全域',starPlus:'指名手配！+1。',starMinus:'-1。',help:'W/S — アクセル/ブレーキ、A/D — ハンドル。<br>チェックポイントを集めて、星を取らずに警察から逃げよう。',tagline:'追跡 • 指名手配 • チェックポイント',fsHint:'ESCで全画面終了',bonus500:'連続ボーナス+500！',newSkin:'新車：',achUnlock:'実績：',license:'免停',skin_blue:'青',skin_red:'赤',skin_gold:'金',skin_black:'黒',skin_chrome:'クローム'},
-ar:{settings:'الإعدادات',music:'الموسيقى',sfx:'الواجهة',siren:'صفارة',engine:'محرك',crash:'اصطدامات',quality:'جرافيك',qLow:'منخفضة',qMed:'متوسطة',qHigh:'عالية',qUltra:'فائقة',camera:'كاميرا',chase:'خلفية',cockpit:'سائق',lang:'اللغة',bonus:'كود',bonusPh:'أدخل الكود…',redeem:'تفعيل',badCode:'كود خاطئ',coordBad:'الإحداثيات خارج الخريطة: ',garage:'مرآب',model:'موديل',color:'لون',resume:'استئناف',exit:'خروج',export:'حفظ',import:'تحميل',achT:'إنجازات',speed:'سرعة',kmh:'كم/س',score:'نقاط',cp:'نقطة تفتيش',lap:'لفة',police:'شرطة',m:' م',here:'هنا',scoreIs:'النقاط:',gameover:'انتهت اللعبة',retry:'إعادة',loading:'جارٍ التحميل…',ready:'جاهز! العب',play:'العب',distStart:'منطقة البداية',allCity:'أوديسا كلها',starPlus:'مطلوب! +1 نجمة.',starMinus:'-1 نجمة.',help:'W/S — وقود/فرامل، A/D — توجيه.<br>اجمع نقاط التفتيش. لا تلتقط النجوم. اهرب من الشرطة.',tagline:'مطاردة • مطلوب • نقاط تفتيش',fsHint:'ESC للخروج من ملء الشاشة',bonus500:'مكافأة +500!',newSkin:'سيارة جديدة: ',achUnlock:'إنجاز: ',license:'سحب الرخصة',skin_blue:'أزرق',skin_red:'أحمر',skin_gold:'ذهبي',skin_black:'أسود',skin_chrome:'كروم'},
-hi:{settings:'सेटिंग्स',music:'संगीत',sfx:'इंटरफ़ेस',siren:'सायरन',engine:'इंजन',crash:'टक्कर',quality:'ग्राफ़िक्स',qLow:'निम्न',qMed:'मध्यम',qHigh:'उच्च',qUltra:'अल्ट्रा',camera:'कैमरा',chase:'पीछे',cockpit:'ड्राइवर',lang:'भाषा',bonus:'बोनस कोड',bonusPh:'कोड…',redeem:'रिडीम',badCode:'गलत कोड',coordBad:'निर्देशांक मानचित्र से बाहर हैं: ',garage:'गैराज',model:'मॉडल',color:'रंग',resume:'जारी रखें',exit:'बाहर निकलें',export:'सहेजें',import:'लोड',achT:'उपलब्धियां',speed:'गति',kmh:'किमी/घं',score:'स्कोर',cp:'चेकपॉइंट',lap:'लैप',police:'पुलिस',m:' मी',here:'यहाँ',scoreIs:'स्कोर:',gameover:'खेल खत्म',retry:'दोबारा',loading:'लोड हो रहा…',ready:'तैयार! खेलें',play:'खेलें',distStart:'शुरुआती जिला',allCity:'पूरा ओडेसा',starPlus:'वांछित! +1 स्टार.',starMinus:'-1 स्टार.',help:'W/S — गैस/ब्रेक, A/D — स्टीयरिंग।<br>चेकपॉइंट लें। स्टार न लें। पुलिस से बचें।',tagline:'पीछा • वांछित • चेकपॉइंट',fsHint:'फ़ुलस्क्रीन से ESC दबाकर निकलें',bonus500:'बोनस +500!',newSkin:'नई गाड़ी: ',achUnlock:'उपलब्धि: ',license:'लाइसेंस रद्द',skin_blue:'नीली',skin_red:'लाल',skin_gold:'सुनहरी',skin_black:'काली',skin_chrome:'क्रोम',},
+uk:{settings:'Налаштування',music:'Музика',sfx:'Звуки',quality:'Якість графіки',qLow:'Низька',qMed:'Середня',qHigh:'Висока',qUltra:'Ультра',camera:'Камера',chase:'Ззаду',cockpit:'Від водія',camMid:'Ближче',lang:'Мова гри',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активувати',badCode:'Невірний код',coordBad:'Координати поза картою: ',garage:'Гараж',model:'Модель',color:'Колір',resume:'До гри',exit:'Вийти',export:'Зберегти',import:'Завантажити',achT:'Досягнення',speed:'Швидкість',kmh:'км/год',score:'Очки',cp:'Чекпоінт',lap:'Коло',police:'Поліція',m:' м',here:'ви тут',scoreIs:'Рахунок:',gameover:'Гру закінчено',license:'Позбавлення прав водія',retry:'Ще раз',loading:'Завантаження…',ready:'Готово! Можна грати',play:'Грати',distStart:'Район старту',allCity:'Вся Одеса',starPlus:'Увага! +1 зірка розшуку.',starMinus:'-1 зірка розшуку.',help:'W/S — газ/гальма, A/D — кермо.<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.',tagline:'погоня • розшук • чекпоїнти',fsHint:'Натисни ESC, щоб вийти з повноекранного режиму',bonus500:'Бонус +500 за серію!',newSkin:'Нова машинка: ',achUnlock:'Досягнення: ',skin_blue:'Синя',skin_red:'Червона',skin_gold:'Золота',skin_black:'Чорна',skin_chrome:'Хром'},
+en:{settings:'Settings',music:'Music',sfx:'Sounds',quality:'Graphics',qLow:'Low',qMed:'Medium',qHigh:'High',qUltra:'Ultra',camera:'Camera',chase:'Chase',cockpit:'Driver',camMid:'Near',lang:'Language',bonus:'Bonus code',bonusPh:'Enter code…',redeem:'Redeem',badCode:'Wrong code',coordBad:'Coords out of map: ',garage:'Garage',model:'Model',color:'Color',resume:'Resume',exit:'Exit',export:'Save',import:'Load',achT:'Achievements',speed:'Speed',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Lap',police:'Police',m:' m',here:'here',scoreIs:'Score:',gameover:'Game over',license:'License revoked',retry:'Retry',loading:'Loading…',ready:'Ready! Go play',play:'Play',distStart:'Start district',allCity:'Whole Odesa',starPlus:'Wanted! +1 star.',starMinus:'-1 wanted star.',help:'W/S — gas/brake, A/D — steering.<br>Collect checkpoints. Don\u2019t catch stars. Escape police.',tagline:'chase • wanted • checkpoints',fsHint:'Press ESC to exit fullscreen',bonus500:'Streak bonus +500!',newSkin:'New car: ',achUnlock:'Achievement: ',skin_blue:'Blue',skin_red:'Red',skin_gold:'Gold',skin_black:'Black',skin_chrome:'Chrome'},
+ru:{settings:'Настройки',music:'Музыка',sfx:'Звуки',quality:'Графика',qLow:'Низкая',qMed:'Средняя',qHigh:'Высокая',qUltra:'Ультра',camera:'Камера',chase:'Сзади',cockpit:'От водителя',camMid:'Ближе',lang:'Язык игры',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активировать',badCode:'Неверный код',coordBad:'Координаты вне карты: ',garage:'Гараж',model:'Модель',color:'Цвет',resume:'В игру',exit:'Выйти',export:'Сохранить',import:'Загрузить',achT:'Достижения',speed:'Скорость',kmh:'км/ч',score:'Очки',cp:'Чекпоинт',lap:'Круг',police:'Полиция',m:' м',here:'вы тут',scoreIs:'Счёт:',gameover:'Игра окончена',license:'Лишение прав',retry:'Ещё раз',loading:'Загрузка…',ready:'Готово! Можно играть',play:'Играть',distStart:'Район старта',allCity:'Вся Одесса',starPlus:'Внимание! +1 звезда розыска.',starMinus:'-1 звезда розыска.',help:'W/S — газ/тормоз, A/D — руль.<br>Собирай чекпоинты. Не лови звёзд. Уходи от полиции.',tagline:'погоня • розыск • чекпоинты',fsHint:'Нажми ESC, чтобы выйти из полноэкранного режима',bonus500:'Бонус +500 за серию!',newSkin:'Новая машинка: ',achUnlock:'Достижение: ',skin_blue:'Синяя',skin_red:'Красная',skin_gold:'Золотая',skin_black:'Чёрная',skin_chrome:'Хром',},
+fr:{settings:'Paramètres',music:'Musique',sfx:'Interface',siren:'Sirène',engine:'Moteur',crash:'Collisions',quality:'Graphismes',qLow:'Basse',qMed:'Moyenne',qHigh:'Haute',qUltra:'Ultra',camera:'Caméra',chase:'Arrière',cockpit:'Conducteur',camMid:'Proche',lang:'Langue',bonus:'Code bonus',bonusPh:'Code…',redeem:'Valider',badCode:'Code invalide',coordBad:'Coordonnées hors carte : ',garage:'Garage',model:'Modèle',color:'Couleur',resume:'Reprendre',exit:'Quitter',export:'Enregistrer',import:'Charger',achT:'Exploits',speed:'Vitesse',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Tour',police:'Police',m:' m',here:'ici',scoreIs:'Score :',gameover:'Partie terminée',retry:'Rejouer',loading:'Chargement…',ready:'Prêt ! Jouez',play:'Jouer',distStart:'District de départ',allCity:'Tout Odessa',starPlus:'Recherché ! +1 étoile.',starMinus:'-1 étoile.',help:'W/S — gaz/frein, A/D — direction.<br>Ramasse les checkpoints. Ne prends pas d\u2019étoiles. Échappe à la police.',tagline:'poursuite • recherche • checkpoints',fsHint:'ESC pour quitter le plein écran',bonus500:'Bonus série +500 !',newSkin:'Nouvelle voiture : ',achUnlock:'Exploit : ',license:'Permis retiré',skin_blue:'Bleue',skin_red:'Rouge',skin_gold:'Dorée',skin_black:'Noire',skin_chrome:'Chrome'},
+de:{settings:'Einstellungen',music:'Musik',sfx:'Interface',siren:'Sirene',engine:'Motor',crash:'Kollisionen',quality:'Grafik',qLow:'Niedrig',qMed:'Mittel',qHigh:'Hoch',qUltra:'Ultra',camera:'Kamera',chase:'Hinten',cockpit:'Fahrer',camMid:'Näher',lang:'Sprache',bonus:'Bonuscode',bonusPh:'Code…',redeem:'Einlösen',badCode:'Falscher Code',coordBad:'Koordinaten außerhalb der Karte: ',garage:'Garage',model:'Modell',color:'Farbe',resume:'Weiter',exit:'Beenden',export:'Speichern',import:'Laden',achT:'Erfolge',speed:'Tempo',kmh:'km/h',score:'Punkte',cp:'Checkpoint',lap:'Runde',police:'Polizei',m:' m',here:'hier',scoreIs:'Punkte:',gameover:'Spiel vorbei',retry:'Nochmal',loading:'Laden…',ready:'Fertig! Los',play:'Spielen',distStart:'Startbezirk',allCity:'Ganz Odessa',starPlus:'Gesucht! +1 Stern.',starMinus:'-1 Stern.',help:'W/S — Gas/Bremse, A/D — Lenkung.<br>Sammle Checkpoints. Fange keine Sterne. Flüchte vor der Polizei.',tagline:'Verfolgung • Fahndung • Checkpoints',fsHint:'ESC für Vollbild beenden',bonus500:'Serienbonus +500!',newSkin:'Neues Auto: ',achUnlock:'Erfolg: ',license:'Führerschein weg',skin_blue:'Blau',skin_red:'Rot',skin_gold:'Gold',skin_black:'Schwarz',skin_chrome:'Chrom'},
+es:{settings:'Ajustes',music:'Música',sfx:'Interfaz',siren:'Sirena',engine:'Motor',crash:'Choques',quality:'Gráficos',qLow:'Baja',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Cámara',chase:'Trasera',cockpit:'Conductor',camMid:'Cerca',lang:'Idioma',bonus:'Código',bonusPh:'Código…',redeem:'Canjear',badCode:'Código inválido',coordBad:'Coordenadas fuera del mapa: ',garage:'Garaje',model:'Modelo',color:'Color',resume:'Seguir',exit:'Salir',export:'Guardar',import:'Cargar',achT:'Logros',speed:'Velocidad',kmh:'km/h',score:'Puntos',cp:'Control',lap:'Vuelta',police:'Policía',m:' m',here:'aquí',scoreIs:'Puntos:',gameover:'Fin del juego',retry:'Otra vez',loading:'Cargando…',ready:'¡Listo! Juega',play:'Jugar',distStart:'Distrito inicial',allCity:'Toda Odesa',starPlus:'¡Buscado! +1 estrella.',starMinus:'-1 estrella.',help:'W/S — gas/freno, A/D — dirección.<br>Recoge checkpoints. No atrapes estrellas. Escapa de la policía.',tagline:'persecución • búsqueda • controles',fsHint:'ESC para salir de pantalla completa',bonus500:'¡Bonus +500!',newSkin:'Coche nuevo: ',achUnlock:'Logro: ',license:'Sin carnet',skin_blue:'Azul',skin_red:'Rojo',skin_gold:'Dorado',skin_black:'Negro',skin_chrome:'Cromo'},
+it:{settings:'Impostazioni',music:'Musica',sfx:'Interfaccia',siren:'Sirena',engine:'Motore',crash:'Urti',quality:'Grafica',qLow:'Bassa',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Telecamera',chase:'Posteriore',cockpit:'Guidatore',camMid:'Vicino',lang:'Lingua',bonus:'Codice',bonusPh:'Codice…',redeem:'Riscatta',badCode:'Codice errato',coordBad:'Coordinate fuori mappa: ',garage:'Garage',model:'Modello',color:'Colore',resume:'Riprendi',exit:'Esci',export:'Salva',import:'Carica',achT:'Obiettivi',speed:'Velocità',kmh:'km/h',score:'Punti',cp:'Checkpoint',lap:'Giro',police:'Polizia',m:' m',here:'qui',scoreIs:'Punti:',gameover:'Fine gioco',retry:'Riprova',loading:'Caricamento…',ready:'Pronto! Gioca',play:'Gioca',distStart:'Quartiere iniziale',allCity:'Tutta Odessa',starPlus:'Ricercato! +1 stella.',starMinus:'-1 stella.',help:'W/S — gas/freno, A/D — sterzo.<br>Raccogli i checkpoint. Non prendere stelle. Scappa dalla polizia.',tagline:'inseguimento • ricerca • checkpoint',fsHint:'ESC per uscire a tutto schermo',bonus500:'Bonus +500!',newSkin:'Nuova auto: ',achUnlock:'Obiettivo: ',license:'Patente ritirata',skin_blue:'Blu',skin_red:'Rossa',skin_gold:'Dorata',skin_black:'Nera',skin_chrome:'Cromo'},
+zh:{settings:'设置',music:'音乐',sfx:'界面',siren:'警笛',engine:'引擎',crash:'碰撞',quality:'画质',qLow:'低',qMed:'中',qHigh:'高',qUltra:'超高',camera:'相机',chase:'车尾',cockpit:'驾驶位',camMid:'近景',lang:'语言',bonus:'礼包码',bonusPh:'输入代码…',redeem:'兑换',badCode:'代码错误',coordBad:'坐标超出地图范围：',garage:'车库',model:'车型',color:'颜色',resume:'继续',exit:'退出',export:'保存',import:'读档',achT:'成就',speed:'速度',kmh:'公里/小时',score:'分数',cp:'检查点',lap:'圈',police:'警察',m:' 米',here:'这里',scoreIs:'分数：',gameover:'游戏结束',retry:'重来',loading:'加载中…',ready:'就绪！开始',play:'开始游戏',distStart:'起始区域',allCity:'整个敖德萨',starPlus:'通缉！+1 星。',starMinus:'-1 星。',help:'W/S — 油门/刹车，A/D — 方向。<br>收集检查点。别碰星星。躲避警察。',tagline:'追逐 • 通缉 • 检查点',fsHint:'按 ESC 退出全屏',bonus500:'连击奖励 +500！',newSkin:'新车：',achUnlock:'成就：',license:'吊销驾照',skin_blue:'蓝色',skin_red:'红色',skin_gold:'金色',skin_black:'黑色',skin_chrome:'铬色'},
+ja:{settings:'設定',music:'音楽',sfx:'UI',siren:'サイレン',engine:'エンジン',crash:'衝突',quality:'画質',qLow:'低',qMed:'中',qHigh:'高',qUltra:'最高',camera:'カメラ',chase:'後方',cockpit:'運転席',camMid:'近景',lang:'言語',bonus:'ボーナスコード',bonusPh:'コード…',redeem:'交換',badCode:'コード無効',coordBad:'座標がマップ範囲外です：',garage:'ガレージ',model:'車種',color:'カラー',resume:'続ける',exit:'終了',export:'保存',import:'読込',achT:'実績',speed:'速度',kmh:'km/h',score:'スコア',cp:'チェックポイント',lap:'ラップ',police:'警察',m:' m',here:'ここ',scoreIs:'スコア：',gameover:'ゲームオーバー',retry:'リトライ',loading:'読込中…',ready:'準備OK！',play:'プレイ',distStart:'開始地区',allCity:'オデーサ全域',starPlus:'指名手配！+1。',starMinus:'-1。',help:'W/S — アクセル/ブレーキ、A/D — ハンドル。<br>チェックポイントを集めて、星を取らずに警察から逃げよう。',tagline:'追跡 • 指名手配 • チェックポイント',fsHint:'ESCで全画面終了',bonus500:'連続ボーナス+500！',newSkin:'新車：',achUnlock:'実績：',license:'免停',skin_blue:'青',skin_red:'赤',skin_gold:'金',skin_black:'黒',skin_chrome:'クローム'},
+ar:{settings:'الإعدادات',music:'الموسيقى',sfx:'الواجهة',siren:'صفارة',engine:'محرك',crash:'اصطدامات',quality:'جرافيك',qLow:'منخفضة',qMed:'متوسطة',qHigh:'عالية',qUltra:'فائقة',camera:'كاميرا',chase:'خلفية',cockpit:'سائق',camMid:'قريب',lang:'اللغة',bonus:'كود',bonusPh:'أدخل الكود…',redeem:'تفعيل',badCode:'كود خاطئ',coordBad:'الإحداثيات خارج الخريطة: ',garage:'مرآب',model:'موديل',color:'لون',resume:'استئناف',exit:'خروج',export:'حفظ',import:'تحميل',achT:'إنجازات',speed:'سرعة',kmh:'كم/س',score:'نقاط',cp:'نقطة تفتيش',lap:'لفة',police:'شرطة',m:' م',here:'هنا',scoreIs:'النقاط:',gameover:'انتهت اللعبة',retry:'إعادة',loading:'جارٍ التحميل…',ready:'جاهز! العب',play:'العب',distStart:'منطقة البداية',allCity:'أوديسا كلها',starPlus:'مطلوب! +1 نجمة.',starMinus:'-1 نجمة.',help:'W/S — وقود/فرامل، A/D — توجيه.<br>اجمع نقاط التفتيش. لا تلتقط النجوم. اهرب من الشرطة.',tagline:'مطاردة • مطلوب • نقاط تفتيش',fsHint:'ESC للخروج من ملء الشاشة',bonus500:'مكافأة +500!',newSkin:'سيارة جديدة: ',achUnlock:'إنجاز: ',license:'سحب الرخصة',skin_blue:'أزرق',skin_red:'أحمر',skin_gold:'ذهبي',skin_black:'أسود',skin_chrome:'كروم'},
+hi:{settings:'सेटिंग्स',music:'संगीत',sfx:'इंटरफ़ेस',siren:'सायरन',engine:'इंजन',crash:'टक्कर',quality:'ग्राफ़िक्स',qLow:'निम्न',qMed:'मध्यम',qHigh:'उच्च',qUltra:'अल्ट्रा',camera:'कैमरा',chase:'पीछे',cockpit:'ड्राइवर',camMid:'नज़दीक',lang:'भाषा',bonus:'बोनस कोड',bonusPh:'कोड…',redeem:'रिडीम',badCode:'गलत कोड',coordBad:'निर्देशांक मानचित्र से बाहर हैं: ',garage:'गैराज',model:'मॉडल',color:'रंग',resume:'जारी रखें',exit:'बाहर निकलें',export:'सहेजें',import:'लोड',achT:'उपलब्धियां',speed:'गति',kmh:'किमी/घं',score:'स्कोर',cp:'चेकपॉइंट',lap:'लैप',police:'पुलिस',m:' मी',here:'यहाँ',scoreIs:'स्कोर:',gameover:'खेल खत्म',retry:'दोबारा',loading:'लोड हो रहा…',ready:'तैयार! खेलें',play:'खेलें',distStart:'शुरुआती जिला',allCity:'पूरा ओडेसा',starPlus:'वांछित! +1 स्टार.',starMinus:'-1 स्टार.',help:'W/S — गैस/ब्रेक, A/D — स्टीयरिंग।<br>चेकपॉइंट लें। स्टार न लें। पुलिस से बचें।',tagline:'पीछा • वांछित • चेकपॉइंट',fsHint:'फ़ुलस्क्रीन से ESC दबाकर निकलें',bonus500:'बोनस +500!',newSkin:'नई गाड़ी: ',achUnlock:'उपलब्धि: ',license:'लाइसेंस रद्द',skin_blue:'नीली',skin_red:'लाल',skin_gold:'सुनहरी',skin_black:'काली',skin_chrome:'क्रोम',},
 };
 // ===== v50: extra i18n keys + Result wording =====
 try{
@@ -8340,8 +9014,21 @@ function applyLang(l){
   const sb=document.getElementById('startBtn'); if(sb&&!sb.disabled) sb.textContent=t('play');
     try{ const lt2=document.getElementById('loadtxt'); if(lt2&&sb&&!sb.disabled) lt2.textContent=t('ready'); }catch(e){}
   const rt=document.getElementById('restart'); if(rt) rt.textContent=t('retry');
-  const dn=document.getElementById('distName');
-  if(dn){ try{ const cur=localStorage.getItem('cc_district'); dn.textContent=t('distStart')+' - '+(cur?cur.replace(' район',''):t('allCity')); }catch(e){} }
+  function districtDisplayName(){
+    try{
+        var cur=null; try{ cur=localStorage.getItem('cc_district'); }catch(e){}
+        if(!cur){ try{ return t('allCity'); }catch(e){ return ''; } }
+        if(cur==='@coord'){
+            try{ var s=JSON.parse(localStorage.getItem('cc_spawn')||'null'); if(s&&isFinite(s.x)&&isFinite(s.z)) return 'X:'+Math.round(s.x)+' Y:'+Math.round(s.z); }catch(e){}
+            return cur;
+        }
+        var sh=cur; try{ sh=String(cur).replace(/ район$/,''); }catch(e){}
+        try{ if(typeof trName==='function') return trName(sh); }catch(e){}
+        return sh;
+    }catch(e){ return ''; }
+}
+const dn=document.getElementById('distName');
+  if(dn){ try{ dn.textContent=t('distStart')+' - '+districtDisplayName(); }catch(e){} }
   try{ const hp=document.querySelector('.sp-help'); if(hp) hp.innerHTML=t('help');
     try{ const ss=document.querySelector('.sp-sub'); if(ss) ss.innerHTML=t('tagline'); }catch(e){}
     try{ const txs=document.querySelectorAll('#distmap text'); for(const el of txs){ const g=el.parentNode; const base=((el.dataset&&el.dataset.n)||(g&&g.dataset&&g.dataset.n)||el.textContent); el.textContent=trName(String(base).replace(/ район$/,'')); } }catch(e){}
@@ -8371,7 +9058,7 @@ function buildSettings(){
     '<div style="margin:8px 0;">'+t('music')+' <span id="vMus">'+s.music+'</span><br><div style="display:flex;gap:8px;align-items:center;"><input id="setMus" type="range" min="0" max="100" value="'+s.music+'"'+(s.musicOn===false?' disabled':'')+' style="flex:1;min-width:0;'+(s.musicOn===false?'opacity:0.35;':'')+'"><input id="setMusOn" type="checkbox"'+(s.musicOn===false?'':' checked')+' style="width:20px;height:20px;accent-color:#ff8800;flex:none;"></div></div>'+
     '<div style="margin:8px 0;">'+t('sfx')+' <span id="vSfx">'+s.sfx+'</span><br><div style="display:flex;gap:8px;align-items:center;"><input id="setSfx" type="range" min="0" max="100" value="'+s.sfx+'"'+(s.sfxOn===false?' disabled':'')+' style="flex:1;min-width:0;'+(s.sfxOn===false?'opacity:0.35;':'')+'"><input id="setSfxOn" type="checkbox"'+(s.sfxOn===false?'':' checked')+' style="width:20px;height:20px;accent-color:#ff8800;flex:none;"></div></div>'+
     '<div style="margin:8px 0;">'+t('quality')+':<br><span id="qRow"></span></div>'+
-    '<div style="margin:10px 0;">'+t('camera')+': <button id="cam0">\uD83D\uDCF7 '+t('chase')+'</button> <button id="cam1">\uD83D\uDC64 '+t('cockpit')+'</button></div>'+
+    '<div style="margin:10px 0;">'+t('camera')+': <button id="cam0">\uD83D\uDCF7 '+t('chase')+'</button> <button id="camMid">\uD83D\uDCF9 '+t('camMid')+'</button> <button id="cam1">\uD83D\uDC64 '+t('cockpit')+'</button></div>'+
     '<div style="margin:10px 0;">'+t('modeLabel')+': <button id="hintEasy"></button> <button id="hintHard"></button> <button id="hintInfo">?</button></div>'+'<div style="margin:10px 0;">'+t('lang')+':<br><div id="langRow" style="margin-top:6px;"></div></div>'+
     '<div style="margin:10px 0;">'+t('bonus')+':<br><input id="bonusIn" placeholder="'+t('bonusPh')+'" style="width:60%;padding:6px;border-radius:8px;border:1px solid #555;background:#141a22;color:#fff;"> <button id="bonusGo">'+t('redeem')+'</button></div>'+
     '<div style="margin:10px 0;">'+t('garage')+': <span id="garageRow"></span></div>'+
@@ -8396,6 +9083,7 @@ function buildSettings(){
         qr.appendChild(qb);
     }
     gi('cam0').addEventListener('click',()=>{ setCam(0); buildSettings(); });
+    gi('camMid').addEventListener('click',()=>{ setCam(2); buildSettings(); });
     gi('cam1').addEventListener('click',()=>{ setCam(1); buildSettings(); });
     renderLangs();
     try{
@@ -8407,7 +9095,7 @@ function buildSettings(){
     }catch(e){}
     gi('bonusGo').addEventListener('click',()=>{ redeemCode(gi('bonusIn').value); buildSettings(); });
     gi('btnResume').addEventListener('click',()=>{ hideSettings(); if(!gameEnded) paused=false; try{applyVolumes();}catch(e){} });
-    gi('btnExit').addEventListener('click',()=>{ hideSettings(); try{restartGame();}catch(e){} paused=true; const sp=document.getElementById('splash'); if(sp) sp.style.display='flex'; try{ prefillSpawn(); renderSpawnReport(); }catch(e){} try{writeSave();}catch(e){} }); /*v98*/
+    gi('btnExit').addEventListener('click',()=>{ hideSettings(); try{restartGame();}catch(e){} try{window.__startMode={type:'all',district:null,x:0,z:0,side:500};window.__selDistrict=null;window.__spawnXY=null;localStorage.removeItem('cc_district');localStorage.removeItem('cc_spawn');document.querySelectorAll('#spawnX,#spawnY,#spawnSide').forEach(function(el){ el.value=''; });document.querySelectorAll('#distmap .dist.sel').forEach(function(x){ x.classList.remove('sel'); });}catch(e){} paused=true; const sp=document.getElementById('splash'); if(sp) sp.style.display='flex'; try{ prefillSpawn(); renderSpawnReport(); }catch(e){} try{writeSave();}catch(e){} }); /*v98*/
     gi('btnExport').addEventListener('click',()=>{ exportSave(); });
     gi('btnImport').addEventListener('click',()=>{ gi('fileImp').click(); });
     gi('fileImp').addEventListener('change',(e)=>{ importSave(e.target.files[0]); });
