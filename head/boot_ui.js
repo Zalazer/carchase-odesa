@@ -23,7 +23,7 @@ function coordFocus(){
                 try{ const _qx=document.querySelectorAll('#spawnX'),_qy=document.querySelectorAll('#spawnY'); for(let _i=0;_i<_qx.length;_i++){ const _v=String(_qx[_i].value).trim(); if(_v){ _vx=_v; break; } } for(let _j=0;_j<_qy.length;_j++){ const _w=String(_qy[_j].value).trim(); if(_w){ _vy=_w; break; } } }catch(e){}
                 const _ax=parseFloat(String(_vx).replace(',','.')),_az=parseFloat(String(_vy).replace(',','.'));
                 let _ok=isFinite(_ax)&&isFinite(_az);
-                try{ if(_ok&&(_ax<DIST_MIN_X||_ax>DIST_MAX_X||_az<DIST_MIN_Z||_az>DIST_MAX_Z)) _ok=false; }catch(e){}
+                try{ var _bb3=window.__DIST_BOUNDS; if(_ok&&_bb3&&(_ax<_bb3[0]||_ax>_bb3[1]||_az<_bb3[2]||_az>_bb3[3])) _ok=false; }catch(e){}
                 if(_ok){ _nm.textContent=_T('distStart')+' - X:'+Math.round(_ax)+' Y:'+Math.round(_az); }
                 else{ _nm.textContent=_T('distStart')+' - '+_TR(_T('allCity')); }
             }
@@ -31,7 +31,28 @@ function coordFocus(){
     }catch(e){}
 }
 document.addEventListener('focusin',function(e){ try{ var t=e.target; if(t&&(t.id==='spawnX'||t.id==='spawnY'||t.id==='spawnSide')) coordFocus(); }catch(_){} });
-window.coordFieldsValid=function(){try{var qx=document.querySelectorAll('#spawnX'),qy=document.querySelectorAll('#spawnY'),qs=document.querySelectorAll('#spawnSide');var ax=NaN,az=NaN,asv=NaN;for(var i=0;i<qx.length;i++){var v=String(qx[i].value).trim();if(v){ax=parseFloat(v.replace(',','.'));break;}}for(var j=0;j<qy.length;j++){var w=String(qy[j].value).trim();if(w){az=parseFloat(w.replace(',','.'));break;}}for(var k=0;k<qs.length;k++){var u=String(qs[k].value).trim();if(u){asv=parseFloat(u.replace(',','.'));break;}}try{ if(!(ax>=DIST_MIN_X&&ax<=DIST_MAX_X&&az>=DIST_MIN_Z&&az<=DIST_MAX_Z)) return false; }catch(e){}return isFinite(ax)&&isFinite(az)&&(!isFinite(asv)||(asv>=450&&asv<=2000));}catch(e){return false;}};
+// P1: подсветка КОНКРЕТНОГО невалидного поля красным сразу при вводе (границы берём из window.__DIST_BOUNDS)
+window.__coordMark=function(){ try{
+    var b=window.__DIST_BOUNDS, ids=['spawnX','spawnY','spawnSide'];
+    for(var i=0;i<3;i++){
+        var el=document.getElementById(ids[i]); if(!el) continue;
+        var raw=String(el.value).trim().replace(',','.'), bad=false;
+        if(raw){
+            var v=parseFloat(raw);
+            if(!/^-?\d+(\.\d+)?$/.test(raw)||!isFinite(v)) bad=true;
+            else if(i===0&&b&&(v<b[0]||v>b[1])) bad=true;
+            else if(i===1&&b&&(v<b[2]||v>b[3])) bad=true;
+            else if(i===2&&(v<450||v>2000)) bad=true;
+        }
+        el.style.borderColor=bad?'#ff2222':'#555';
+    }
+}catch(e){} };
+window.__coordFrameKeep=function(){ try{
+    var cr=document.getElementById('coordRow'); if(!cr) return;
+    var any=false; ['spawnX','spawnY','spawnSide'].forEach(function(i){ var e=document.getElementById(i); if(e&&String(e.value).trim()&&i!=='spawnSide') any=true; if(e&&document.activeElement===e) any=true; });
+    cr.style.borderColor=any?'#ffd34d':'#444'; cr.style.boxShadow=any?'0 0 10px #ff8800':'none';
+}catch(e){} };
+window.coordFieldsValid=function(){try{var qx=document.querySelectorAll('#spawnX'),qy=document.querySelectorAll('#spawnY'),qs=document.querySelectorAll('#spawnSide');var ax=NaN,az=NaN,asv=NaN;for(var i=0;i<qx.length;i++){var v=String(qx[i].value).trim();if(v){ax=parseFloat(v.replace(',','.'));break;}}for(var j=0;j<qy.length;j++){var w=String(qy[j].value).trim();if(w){az=parseFloat(w.replace(',','.'));break;}}for(var k=0;k<qs.length;k++){var u=String(qs[k].value).trim();if(u){asv=parseFloat(u.replace(',','.'));break;}}try{ var _bb=window.__DIST_BOUNDS; if(_bb&&!(ax>=_bb[0]&&ax<=_bb[1]&&az>=_bb[2]&&az<=_bb[3])) return false; }catch(e){}return isFinite(ax)&&isFinite(az)&&(!isFinite(asv)||(asv>=450&&asv<=2000));}catch(e){return false;}};
 function sel(g){
         gs.forEach(x=>x.classList.remove('sel'));
         const _T=(typeof window!=='undefined'&&window&&typeof window.__t==='function')?window.__t:function(k){ return k; };
@@ -76,13 +97,12 @@ function sel(g){
                     ax=parseFloat(String(gv(qx)).replace(',','.')); az=parseFloat(String(gv(qy)).replace(',','.')); try{ const _qs2=document.querySelectorAll('#spawnSide'); asv=parseFloat(String(gv(_qs2)).replace(',','.')); }catch(e2){}
                 }catch(e2){}
                 let ok=isFinite(ax)&&isFinite(az)&&(!isFinite(asv)||(asv>=450&&asv<=2000));
-                try{
-                    if(ok&&(ax<DIST_MIN_X||ax>DIST_MAX_X||az<DIST_MIN_Z||az>DIST_MAX_Z)) ok=false;
-                }catch(e2){}
+                try{ var _bb2=window.__DIST_BOUNDS; if(ok&&_bb2&&(ax<_bb2[0]||ax>_bb2[1]||az<_bb2[2]||az>_bb2[3])) ok=false; }catch(e2){}
+                try{ window.__coordMark(); }catch(e2){} // P1
                 if(ok){ activateVirtual(ax,az); }
                 else{
                     try{ if(localStorage.getItem('cc_district')==='@coord') localStorage.removeItem('cc_district'); }catch(e2){}
-                    deactivateVirtualCard();
+                    try{ window.__coordFrameKeep(); }catch(e3){} // P1: вместо deactivateVirtualCard()
                 }
             }
         }catch(e){}

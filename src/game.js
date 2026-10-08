@@ -78,6 +78,7 @@ await __tick(4,'Рельєф');
 
 const DIST_MIN_X = OSM_DATA.bounds.minX, DIST_MAX_X = OSM_DATA.bounds.maxX;
 const DIST_MIN_Z = OSM_DATA.bounds.minZ, DIST_MAX_Z = OSM_DATA.bounds.maxZ;
+window.__DIST_BOUNDS=[DIST_MIN_X,DIST_MAX_X,DIST_MIN_Z,DIST_MAX_Z]; // P1
 
 const TRAFFIC_COUNT = 130;
 const CHECKPOINT_COUNT = 10;
@@ -214,8 +215,39 @@ function sampleElevation(x, z){
     }
 }
 
+function bldNear(x,z,r){/*v158*/
+    try{
+        if(typeof buildings==='undefined'||!buildings||typeof queryGrid!=='function') return false;
+        const c=queryGrid(x,z,r+8);
+        for(const idx of c){
+            const b=buildings[idx]; if(!b) continue;
+            if(x<b.minX-r||x>b.maxX+r||z<b.minZ-r||z>b.maxZ+r) continue;
+            if(typeof distPointToPolygon==='function'&&distPointToPolygon(x,z,b.polygon)<r) return true;
+        }
+    }catch(e){}
+    return false;
+}
+function portCarveY(x,z,y){/*v158*/
+    try{
+        if(y<=WATER_LEVEL+0.02) return y;
+        if(typeof inPortPoly==='function'&&!inPortPoly(x,z)) return y;
+        if(y<WATER_LEVEL+1.2){
+            if(typeof roadClearance==='function'&&roadClearance(x,z)<=8) return y;
+            if(typeof onRails==='function'&&onRails(x,z,8)) return y;
+            if(bldNear(x,z,10)) return y;
+            return WATER_LEVEL-10.0;
+        }
+        if(y<WATER_LEVEL+4.5){
+            if(typeof roadClearance==='function'&&roadClearance(x,z)<=20) return y;
+            if(typeof onRails==='function'&&onRails(x,z,20)) return y;
+            if(bldNear(x,z,25)) return y;
+            return WATER_LEVEL-10.0;
+        }
+        return y;
+    }catch(e){return y;}
+}
 function getTerrainY(x, z){
-    return sampleElevation(x, z);
+    try{ return portCarveY(x,z,sampleElevation(x, z)); }catch(e){ return sampleElevation(x, z); }/*v158*/
 }
 
 // Увеличенный запас над землёй: на реальном (не идеально плоском)
@@ -574,6 +606,22 @@ function pickWeightedStreet(){
     while(lo<hi){ const m=(lo+hi)>>1; if(TRAFFIC_CUM[m]<r) lo=m+1; else hi=m; }
     return TRAFFIC_STREETS[lo];
 }
+function stopBlockedAt(x,z,r){/*v157*/
+    try{
+        if(typeof stopsByChunk==='undefined'||!stopsByChunk) return false;
+        if(typeof STOP_POINTS==='undefined'||!STOP_POINTS) return false;
+        const c=chunkOf(x,z);
+        for(let ax=-1;ax<=1;ax++)for(let az=-1;az<=1;az++){
+            const l=stopsByChunk.get(chunkKeyOf(c[0]+ax,c[1]+az));
+            if(l)for(const si of l){
+                const s=STOP_POINTS[si]; if(!s) continue;
+                const dx=s.x-x,dz=s.z-z,rr=r+7.5;
+                if(dx*dx+dz*dz<rr*rr) return true;
+            }
+        }
+    }catch(e){}
+    return false;
+}
 function findClearSpawnWeighted(radius, maxTries){
     for(let attempt=0; attempt<maxTries; attempt++){
         const street=pickWeightedStreet();
@@ -581,6 +629,7 @@ function findClearSpawnWeighted(radius, maxTries){
         const p=samplePath(street.path, s, false);
         if(circleHitsBuilding({x:p.x,z:p.z}, radius+0.6)) continue;
         if(onRails(p.x,p.z,2.5)) continue;
+        if(stopBlockedAt(p.x,p.z,2.2)) continue;/*v157*/
         return { street, s, p };
     }
     return null;
@@ -722,6 +771,20 @@ function bucketPush(map, key, val){
 const BLDG_NUDGE={"B002657":[1.9,0.42],"B002856":[0.84,-2.33],"B003867":[2.24,-0.45],"B003939":[1.8,0.25],"B004572":[2.13,0.23],"B004973":[1.88,-0.48],"B006112":[1.7,1.92],"B006566":[-0.37,-2.41],"B007009":[0.19,-2.71],"B007019":[-0.28,2.01],"B007701":[0.14,-1.86],"B008075":[-2.07,0.6],"B009735":[-0.18,2.05],"B010048":[0.19,-2.32],"B010049":[0.24,-2.87],"B011100":[-0.63,1.91],"B011128":[-1.86,-0.21],"B011129":[-1.97,-0.22],"B011307":[0.42,-2.14],"B012345":[-2.04,-1.4],"B012431":[-1.86,1.22],"B012454":[-1.86,1.22],"B012567":[1.7,-1.21],"B012640":[-1.38,-2.4],"B012641":[-1.17,-2.05],"B012899":[-1.9,-0.6],"B012901":[-1.97,-0.62],"B012918":[-1.78,-1.51],"B013230":[2.1,2.04],"B013276":[0.24,2.13],"B013319":[-2.75,-1.16],"B013137":[1.15,0.36],"B013682":[-1.95,0.89],"B013686":[-2.24,0.98],"B013772":[2.58,0.28],"B013821":[-1.75,0.83],"B014054":[-0.95,-2.43],"B014057":[-0.91,-1.88],"B014103":[-1.74,0.75],"B014213":[-1.76,0.4],"B014467":[-0.57,-1.97],"B014507":[-1.62,0.96],"B014837":[-2.05,-0.54],"B014903":[-2.16,-0.2],"B014904":[-2.23,0.25],"B015030":[-2.66,-0.79],"B016644":[2.32,-1.31],"B016658":[-1.6,0.89],"B017110":[-0.9,-1.78],"B017164":[2.18,-0.3],"B017656":[-0.66,-1.71],"B017791":[-1.72,1.46],"B017792":[-1.81,1.54],"B017972":[-0.92,-1.82],"B018210":[-1.81,-0.3],"B018364":[-1.44,-1.31],"B018366":[-1.79,-2.06],"B018365":[-0.92,-0.89],"B013336":[0.58,-2.44],"B013565":[2.75,-0.45],"B013570":[2.75,-0.45],"B025999":[-2.0,-1.2],"B018367":[-0.86,-1.03],"B013792":[-0.79,-0.78],"B013594":[0.35,0.36],"B019060":[-2.14,-1.48],"B019272":[0.16,2.69],"B019429":[1.79,0.18],"B019470":[-0.54,2.71],"B019981":[0.07,-2.04],"B020274":[-2.82,-0.07],"B021078":[-1.34,-0.08],"B021080":[0.37,1.62],"B021114":[0.59,-2.75],"B022423":[-0.46,-1.98],"B022424":[-0.47,-2],"B022426":[-0.47,-2.04],"B022431":[-0.53,-2.27],"B022432":[-0.44,-1.87],"B022477":[-0.44,-1.88],"B022485":[-0.42,-1.8],"B022486":[-0.41,-1.77],"B022493":[-0.56,-2.41],"B023803":[1.52,-2.16],"B024469":[2.48,-0.15],"B024615":[-0.57,-1.46],"B024734":[2.26,-0.6],"B024794":[-0.73,-2],"B024914":[-0.34,-2.07],"B025435":[1.1,-1.66],"B025471":[-1.13,1.49],"B025472":[-1.13,1.49],"B025810":[-1.46,-1.23],"B026057":[1.96,1.62],"B026105":[1.73,1.42],"B026272":[1.23,-2],"B027707":[-1.83,-1.76],"B027747":[-0.6,-1.7],"B027971":[0.39,-2.53],"B027972":[0.33,-2.13],"B028500":[-0.77,-1.96],"B030204":[-0.26,-2.06],"B030273":[-1.25,1.69],"B030425":[-1.7,1.47],"B031432":[-1.48,-2.01],"B031941":[-2.24,0.95],"B031942":[-2.07,1.27],"B032171":[0.85,1.59],"B032182":[-0.53,-1.94],"B032183":[-0.57,-2.11],"B032191":[0.5,2.06],"B032212":[1.65,-0.9],"B032713":[-1.18,2.61],"B033790":[-1.81,0.22],"B033797":[-2.54,0.25],"B035263":[-0.47,1.92],"B035486":[-1.83,0.46],"B035556":[-0.77,-1.79],"B035640":[-1.77,-0.5],"B035642":[-2.28,-0.65],"B035676":[-2.83,0.45],"B036329":[0.06,-2.12],"B036358":[0.08,-2.98],"B036412":[0.05,-1.94],"B036702":[0.07,-2.24],"B036961":[0.83,-1.01],"B037150":[-1.48,-0.84],"B037351":[0.35,2.43],"B037421":[-0.43,-2.19],"B037428":[1.15,-1.56],"B037950":[-0.54,-2.08],"B038128":[-2.28,0.37],"B038491":[-1.81,0.19],"B038726":[-1.51,-1.23],"B039036":[-2.02,-1.01],"B039518":[-0.58,-2.91],"B040263":[0.05,-1.94],"B040266":[2.93,-0.42],"B040268":[2.58,-0.37],"B040299":[1.88,-0.28],"B040323":[2.26,-0.32],"B040491":[-1.82,-0.25],"B040517":[2.41,0.06],"B041303":[0.98,1.23],"B041361":[-1.2,-1.9],"B041363":[-1.31,-2.08],"B041373":[-1.8,-2.23],"B041609":[-1.79,-1.76],"B042495":[2.27,0.08],"B042535":[1.94,0.08],"B042651":[-2.06,-0.14],"B042652":[-2.06,-0.14],"B043157":[-2.63,0.11],"B043179":[-2.79,-0.18],"B043180":[-2.39,-0.16],"B043299":[1.82,1.74],"B043318":[-1.5,-0.85],"B043321":[-1.21,-0.88],"B043364":[1.71,1.35],"B043461":[-2.45,0.45],"B043489":[0.29,1.92],"B043555":[0.3,1.93],"B043837":[-0.15,-2.21],"B043857":[-2.22,0.04],"B043917":[2.06,-0.2],"B044014":[-2.47,0.15],"B044099":[-1.33,-0.97],"B044100":[-1.96,-1.43],"B044101":[-2.05,-1.32],"B044102":[-1.96,-1.27],"B044116":[2.07,-0.18],"B045783":[-2.06,-0.03],"B046280":[0.27,-2.83],"B046412":[-0.59,-2.09],"B047565":[-1.37,-1.74],"B047649":[-1.98,0.84],"B047650":[-2.05,0.87],"B047651":[-2.2,0.94],"B047652":[-1.94,1.11],"B048317":[1.14,1.94],"B048361":[-0.81,-2.68]};
 await __tick(30,'Будинки');
 (function initBuildings(){
+    // P8: в OSM_DATA.buildings есть 849 пар зданий с одинаковым контуром (с точностью 0.2 м) и высотой. Оба экземпляра рисовались
+    // в одном месте (мерцание z-fighting «задвоение»), оба давали коллизию и двойной адрес-табличкой. Оставляем первое по порядку.
+    try{
+        const _seen=new Set(), _keep=[]; let _dropped=0;
+        for(const _b of OSM_DATA.buildings){
+            const _p=_b.p, _k=[];
+            for(let _i=0;_i<_p.length;_i+=2) _k.push(Math.round(_p[_i]*5)*100003+Math.round(_p[_i+1]*5));
+            _k.sort((a,c)=>a-c);
+            const _key=_k.join(',')+'|'+Math.round((_b.h||0)*10);
+            if(_seen.has(_key)){ _dropped++; continue; }
+            _seen.add(_key); _keep.push(_b);
+        }
+        if(_dropped){ OSM_DATA.buildings=_keep; window.__dupBuildingsDropped=_dropped; }
+    }catch(_e){}
     for(let i=0;i<OSM_DATA.buildings.length;i++){
         const b = OSM_DATA.buildings[i];
         const pts = [];
@@ -788,7 +851,61 @@ function polyCentroid2(pts){
     return [cx/pts.length, cz/pts.length];
 }
 
+// P7: вспомогательные функции для тоннелей во двор
+const ARCH_CLEAN_TUNNELS=true;   // false — полностью прежняя геометрия всех арок (откат одной константой)
+function convexHull2(pts){                 // цепочка Эндрю, возвращает контур против часовой (x,z)
+    const P=pts.map(p=>[p[0],p[1]]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
+    const lo=[]; for(const p of P){ while(lo.length>=2&&cr(lo[lo.length-2],lo[lo.length-1],p)<=1e-9) lo.pop(); lo.push(p); }
+    const up=[]; for(let i=P.length-1;i>=0;i--){ const p=P[i]; while(up.length>=2&&cr(up[up.length-2],up[up.length-1],p)<=1e-9) up.pop(); up.push(p); }
+    lo.pop(); up.pop(); return lo.concat(up);
+}
+function signedArea2(poly){ let a=0; for(let i=0;i<poly.length;i++){ const p=poly[i], q=poly[(i+1)%poly.length]; a+=p[0]*q[1]-q[0]*p[1]; } return a/2; }
+function archHullOk(hull, outer){          // двор целиком внутри контура здания, не ближе 0.5 м к фасаду
+    if(hull.length<3) return false;
+    for(let i=0;i<hull.length;i++){
+        const p=hull[i], q=hull[(i+1)%hull.length];
+        if(!pointInPolygon(p[0],p[1],outer)) return false;
+        if(distPointToPolygon(p[0],p[1],outer)<0.5) return false;
+        const L=Math.hypot(q[0]-p[0],q[1]-p[1]), n=Math.max(1,Math.ceil(L/1.0));
+        for(let k=1;k<n;k++){ const t=k/n; if(!pointInPolygon(p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t,outer)) return false; }
+    }
+    return polyAreaAbs(hull)>25;
+}
+function hullHasEdge(hull,a,b){           // торец тоннеля [a,b] целиком лежит на ОДНОМ ребре контура двора (оно может быть длиннее торца)
+    for(let i=0;i<hull.length;i++){ const p=hull[i], q=hull[(i+1)%hull.length];
+        if(distPointToSegment(a[0],a[1],p[0],p[1],q[0],q[1])<0.05&&distPointToSegment(b[0],b[1],p[0],p[1],q[0],q[1])<0.05) return true; }
+    return false;
+}
 await __tick(48,'Арки');
+/*@XINLINE:yard_data*/
+function hasThroughPass(ug){/*v157*/
+    try{
+        const bp=new Map();
+        for(const g of ug){
+            let a=bp.get(g.pi);
+            if(!a){a=[];bp.set(g.pi,a);}
+            a.push(g);
+            if(a.length>=2) return true;
+        }
+    }catch(e){}
+    return false;
+}
+function yardInnerFor(bi){/*v157*/
+    try{
+        if(typeof YARD_DATA==='undefined') return null;
+        if(!window.__yardMap){
+            window.__yardMap=new Map();
+            for(const k in YARD_DATA){ window.__yardMap.set(+k,YARD_DATA[k]); }
+        }
+        if(window.__yardMap.has(bi)){
+            const f=window.__yardMap.get(bi);
+            const ring=[]; for(let i=0;i<f.length;i+=2) ring.push([f[i],f[i+1]]);
+            if(ring.length>2) return ring;
+        }
+    }catch(e){}
+    return null;
+}
 (function initArches(){
     const byB = new Map();
     for(let pi=0;pi<OSM_DATA.passages.length;pi++){
@@ -860,6 +977,15 @@ await __tick(48,'Арки');
                 if(ok) inner=cand;
             }
         }
+        let hasThrough=false;
+        try{ hasThrough=hasThroughPass(ug); }catch(e){}/*v157*/
+        try{
+            if(typeof yardInnerFor==='function'){
+                const _yr=yardInnerFor(bi);
+                if(_yr){ inner=_yr; }
+                else if(!hasThrough){ inner=null; }
+            }else if(!hasThrough){ inner=null; }
+        }catch(e){}
         const slots=[];
         if(!inner){
             const byPass=new Map();
@@ -910,6 +1036,68 @@ await __tick(48,'Арки');
             archData.set(bi,{inner:null,tunnels:[],slots:slots,mouths:mouths2,baseY:rec.baseY,lowY:rec.lowY});
             continue;
         }
+        // P7: раньше направление тоннеля бралось из OSM-линии прохода, а при расхождении >25° подставлялась НАРУЖНАЯ нормаль (-n),
+        // луч шёл от здания, ничего не находил и тоннель «падал» на ближайшую вершину двора: косые тоннели (у 640 из 1897 угол к фасаду
+        // >11°, у 397 — >30°), длиной от 9 см до 87 м, с потолком на фиксированные 3.4 м ВЫШЕ пола у фасада вместо перемычки фасада.
+        // Теперь: тоннель — прямая призма по ВНУТРЕННЕЙ нормали ребра фасада, ширина = проём фасада; торец — плоскость на глубине L,
+        // двор = выпуклая оболочка (старый двор + торцы тоннелей) -> стыки без щелей и косых кусков.
+        const tunnelsN=[]; let curInner=inner;
+        try{ const h0=convexHull2(inner); if(signedArea2(h0)*signedArea2(inner)<0) h0.reverse(); if(archHullOk(h0,outer)) curInner=h0; }catch(e){}   // выпуклый двор: торцы тоннелей всегда лежат на его границе
+        const oN=outer.length;
+        const keptEnds=[];
+        for(const g of ug){
+            let be=-1, bdist=1e9;
+            for(let e=0;e<oN;e++){ const c=outer[e], d=outer[(e+1)%oN]; const dd=distPointToSegment(g.x,g.z,c[0],c[1],d[0],d[1]); if(dd<bdist){ bdist=dd; be=e; } }
+            if(be<0||bdist>1.0) continue;
+            const c=outer[be], d=outer[(be+1)%oN];
+            const eL=Math.hypot(d[0]-c[0],d[1]-c[1])||1, ux=(d[0]-c[0])/eL, uz=(d[1]-c[1])/eL;
+            let nx=uz, nz=-ux; if(nx*(ccx-g.x)+nz*(ccz-g.z)<0){ nx=-nx; nz=-nz; }   // внутрь здания
+            const hw=g.w/2+0.15, s0=(g.x-c[0])*ux+(g.z-c[1])*uz;
+            let done=false;
+            for(let k=0;k<=24&&!done;k++){
+                for(const sg of (k===0?[1]:[1,-1])){
+                    const s=s0+sg*k*0.5; if(s<hw+0.3||s>eL-hw-0.3) continue;
+                    const px=c[0]+ux*s, pz=c[1]+uz*s;
+                    // глубина до ПЕРВОГО касания двора полосой тоннеля: центральный и два боковых луча + вершины двора внутри полосы
+                    let L=Infinity;
+                    for(const off of [0,-hw,hw]){
+                        const ox=px-nz*off, oz=pz+nx*off;
+                        for(let e=0;e<curInner.length;e++){ const q=curInner[e], r=curInner[(e+1)%curInner.length];
+                            const h=segSegInt(ox+nx*0.05,oz+nz*0.05,ox+nx*40,oz+nz*40,q[0],q[1],r[0],r[1]); if(h){ const t=Math.hypot(h.x-ox,h.z-oz); if(t<L) L=t; } }
+                    }
+                    for(const q of curInner){ const al=(q[0]-px)*nx+(q[1]-pz)*nz, lat=Math.abs((q[0]-px)*(-nz)+(q[1]-pz)*nx); if(al>0.3&&lat<=hw&&al<L) L=al; }
+                    if(!isFinite(L)){   // полоса не касается двора: берём ближайшую по нормали вершину двора в полосе ±6 м
+                        for(const q of curInner){ const al=(q[0]-px)*nx+(q[1]-pz)*nz, lat=Math.abs((q[0]-px)*(-nz)+(q[1]-pz)*nx); if(al>0.8&&lat<6&&al<L) L=al; }
+                    }
+                    if(!isFinite(L)||L<0.3||L>30) continue;
+                    // призма тоннеля внутри контура здания
+                    let okRect=true;
+                    for(let a2=0.3;a2<=L&&okRect;a2+=0.5){ for(const sd of [-hw,hw]){ if(!pointInPolygon(px+nx*a2-nz*sd,pz+nz*a2+nx*sd,outer)){ okRect=false; break; } } }
+                    if(!okRect) continue;
+                    // не пересекается с уже принятыми тоннелями этого здания
+                    let clash=false; for(const t0 of tunnelsN){ if(Math.hypot(t0.x1-px,t0.z1-pz)<t0.hw+hw+0.6){ clash=true; break; } }
+                    if(clash) continue;
+                    const eA=[px+nx*L-nz*hw, pz+nz*L+nx*hw], eB=[px+nx*L+nz*hw, pz+nz*L-nx*hw];
+                    let cand=convexHull2(curInner.concat([eA,eB]));
+                    if(signedArea2(cand)*signedArea2(inner)<0) cand.reverse();       // та же ориентация обхода, что у исходного двора
+                    const ends=keptEnds.concat([[eA,eB]]);
+                    let good=archHullOk(cand,outer);
+                    for(const pr of ends){ if(good&&!hullHasEdge(cand,pr[0],pr[1])) good=false; }
+                    if(!good) continue;
+                    curInner=cand; keptEnds.push([eA,eB]);
+                    tunnelsN.push({x1:px,z1:pz,x2:px+nx*L,z2:pz+nz*L,w:g.w,nx:nx,nz:nz,hw:hw,L:L,pi:g.pi});
+                    done=true; break;
+                }
+            }
+        }
+        // P7 (v152): ВСЕ входы сохраняются. Если для КАЖДОГО проёма здания получилась чистая призма — берём её.
+        // Иначе (здание «нечистое») остаётся прежняя геометрия для всего здания, помечается tunnel.legacy=true.
+        if(ARCH_CLEAN_TUNNELS&&tunnelsN.length>0&&tunnelsN.length===ug.length){
+            const mouthsN=[]; for(const tt of tunnelsN){ mouthsN.push([tt.x1,tt.z1,tt.w]); mouthsN.push([tt.x2,tt.z2,tt.w]); passageArch.add(tt.pi); }
+            archData.set(bi,{inner:curInner,tunnels:tunnelsN,slots:[],mouths:mouthsN,baseY:rec.baseY,lowY:rec.lowY});
+            continue;
+        }
+        // --- legacy: прежний код без изменений (для зданий, где чистая призма невозможна) ---
         const tunnels=[];
         for(const g of ug){
             let vx=g.dx, vz=g.dz;
@@ -936,6 +1124,7 @@ await __tick(48,'Арки');
         if(!tunnels.length) continue;
         const mouths=[];
         for(const tt of tunnels){ mouths.push([tt.x1,tt.z1,tt.w]); mouths.push([tt.x2,tt.z2,tt.w]); }
+        for(const _lt of tunnels) _lt.legacy=true; // P7: прежняя геометрия, чистая призма невозможна
         archData.set(bi,{inner:inner,tunnels:tunnels,slots:[],mouths:mouths,baseY:rec.baseY,lowY:rec.lowY});
     }
 })();
@@ -948,7 +1137,13 @@ function archFloorAt(x,z){
         const b=buildings[idx];
         if(x<b.minX-3||x>b.maxX+3||z<b.minZ-3||z>b.maxZ+3) continue;
         for(const tt of a.tunnels){
-            if(distPointToSegment(x,z,tt.x1,tt.z1,tt.x2,tt.z2)<tt.w/2+0.5) return a.baseY+YARD_LIFT;
+            if(distPointToSegment(x,z,tt.x1,tt.z1,tt.x2,tt.z2)<tt.w/2+0.5){
+                // P7: раньше везде возвращалась отметка двора, а нарисованный пол шёл скатом от улицы -> ступенька/«проваливание» до 1 м и более
+                if(tt.nx===undefined) return a.baseY+YARD_LIFT;
+                if(tt._yo===undefined){ try{ tt._yo=Math.min(getTerrainY(tt.x1,tt.z1)+0.10,a.baseY+0.35); }catch(e){ tt._yo=a.baseY+YARD_LIFT; } }
+                let t=((x-tt.x1)*tt.nx+(z-tt.z1)*tt.nz)/Math.max(0.5,tt.L); t=Math.max(0,Math.min(1,t));
+                return tt._yo+((a.baseY+YARD_LIFT)-tt._yo)*t;
+            }
         }
         for(const ss of a.slots){
             if(distPointToSegment(x,z,ss.x1,ss.z1,ss.x2,ss.z2)<ss.w/2+0.5) return a.baseY+YARD_LIFT;
@@ -1273,6 +1468,7 @@ function buildArchBuilding(merger,plaques,bi){
     }
     const floorCol=[0.45,0.45,0.46];
     for(const tt of a.tunnels){
+        if(tt.legacy){
         let dx=tt.x2-tt.x1, dz=tt.z2-tt.z1;
         const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
         const px=-dz, pz=dx, hw=tt.w/2+0.15;
@@ -1292,6 +1488,25 @@ function buildArchBuilding(merger,plaques,bi){
         const apLen=9;
 
         drawGradientDriveway(merger, tt.x1,tt.z1, -dx,-dz, px,pz,tt.w/2, yFO, apLen); // v80: не шире арки
+        }else{
+        // P7: призма тоннеля. Направление и ширина — те же, что у проёма фасада (tt.nx/nz/hw заданы в initArches).
+        const dx=(tt.nx!==undefined)?tt.nx:(tt.x2-tt.x1)/(Math.hypot(tt.x2-tt.x1,tt.z2-tt.z1)||1);
+        const dz=(tt.nz!==undefined)?tt.nz:(tt.z2-tt.z1)/(Math.hypot(tt.x2-tt.x1,tt.z2-tt.z1)||1);
+        const px=-dz, pz=dx, hw=(tt.hw!==undefined)?tt.hw:(tt.w/2+0.15);
+        const yOutT=getTerrainY(tt.x1,tt.z1);
+        const yFO=Math.min(yOutT+0.10, baseY+0.35), yFI=baseY+0.05;      // пол: от улицы у фасада до пола двора (тот же, что addRoofCap двора)
+        const yCe=yArch;                                                   // потолок на всём протяжении = низ перемычки фасада
+        const roadColT=driveRoadColorAt((tt.x1+tt.x2)/2,(tt.z1+tt.z2)/2);
+        const x1=tt.x1, z1=tt.z1, x2=tt.x2, z2=tt.z2;
+        merger.add([x1+px*hw,yFO,z1+pz*hw, x1-px*hw,yFO,z1-pz*hw, x2+px*hw,yFI,z2+pz*hw, x2-px*hw,yFI,z2-pz*hw],[0,1,2,1,3,2],roadColT);   // пол
+        merger.add([x1+px*hw,yCe,z1+pz*hw, x1-px*hw,yCe,z1-pz*hw, x2+px*hw,yCe,z2+pz*hw, x2-px*hw,yCe,z2-pz*hw],[0,2,1,1,2,3],col);        // потолок
+        merger.add([x1+px*hw,yFO,z1+pz*hw, x2+px*hw,yFI,z2+pz*hw, x1+px*hw,yCe,z1+pz*hw, x2+px*hw,yCe,z2+pz*hw],[0,1,2,1,3,2],col);        // стена +
+        merger.add([x1-px*hw,yFO,z1-pz*hw, x2-px*hw,yFI,z2-pz*hw, x1-px*hw,yCe,z1-pz*hw, x2-px*hw,yCe,z2-pz*hw],[0,2,1,1,2,3],col);        // стена -
+        const yGr=yOutT-0.4;                                                                                                                  // юбка под полом у фасада (закрывает щель до земли)
+        merger.add([x1+px*hw,yGr,z1+pz*hw, x1-px*hw,yGr,z1-pz*hw, x1+px*hw,yFO,z1+pz*hw, x1-px*hw,yFO,z1-pz*hw],[0,1,2,1,3,2],col);
+        const apLen=9;
+        drawGradientDriveway(merger, tt.x1,tt.z1, -dx,-dz, px,pz,tt.w/2, yFO, apLen); // v80: не шире арки
+        }
     }
     const yY=baseY+0.05;
     addRoofCap(merger, inner, yY, floorCol);
@@ -1363,7 +1578,7 @@ await __tick(66,'Перехрестя');
         }
     }
     // Кластеризация: точки ближе 12м — один перекрёсток
-    const INTERSECTION_CAP=2500;   // P2: прежнее значение. Если в консоли появится предупреждение — поднимите и проверьте визуально
+    const INTERSECTION_CAP=Infinity;   // P2: прежнее значение. Если в консоли появится предупреждение — поднимите и проверьте визуально
     let _interDropped=0;
     const _IC=24, _ig=new Map();   // сетка 24 м: хватает окна 3x3 для радиуса слияния 12 м даже с учётом сдвига центра кластера
     for(const r of raw){
@@ -1431,6 +1646,7 @@ await __tick(72,'Дерева');
         }
     }catch(e){}
 })();
+const PORT_POLY=[[-1350,-2450],[-1350,-1900],[-1000,-1800],[-700,-1550],[-450,-1470],[-100,-1050],[1050,-1050],[1050,-2450]];
 (function computeTreePoints(){
     const MAX_TREES = 4200;
     // Порядок вперемешку (шаг простым числом по индексу), чтобы кап
@@ -1462,6 +1678,7 @@ await __tick(72,'Дерева');
             // Не ставим кучой: минимум 9м до уже принятого дерева
             // (соседние улицы, повторные проходы рядом).
             if(nearTreePoint(tx,tz,9)) continue;
+            try{ if(typeof inPortPoly==='function'&&inPortPoly(tx,tz)) continue; }catch(e){}/*v159*/
             registerTreePoint(tx,tz);
         }
     }
@@ -1532,12 +1749,16 @@ const stopsByChunk=new Map();
 let stopsBucketsReady=false;
 function initStopsBuckets(){
     if(stopsBucketsReady) return;
-    stopsBucketsReady=true;
-    if(typeof STOP_POINTS==='undefined'||!STOP_POINTS) return;
-    for(let i=0;i<STOP_POINTS.length;i++){
-        const gx2=Math.floor((STOP_POINTS[i].x-DIST_MIN_X)/CHUNK_SIZE), gz2=Math.floor((STOP_POINTS[i].z-DIST_MIN_Z)/CHUNK_SIZE);
+    // P4: STOP_POINTS объявлена через const НИЖЕ по файлу. Обращение к ней до объявления бросает ReferenceError
+    // (даже внутри typeof), а прежний код уже успевал поставить флаг -> корзины оставались пустыми навсегда.
+    let SP=null;
+    try{ SP=STOP_POINTS; }catch(e){ return; }          // ещё не объявлена: флаг НЕ ставим, попробуем при следующем чанке
+    if(!SP||!SP.length) return;
+    for(let i=0;i<SP.length;i++){
+        const gx2=Math.floor((SP[i].x-DIST_MIN_X)/CHUNK_SIZE), gz2=Math.floor((SP[i].z-DIST_MIN_Z)/CHUNK_SIZE);
         bucketPush(stopsByChunk, chunkKeyOf(gx2,gz2), i);
     }
+    stopsBucketsReady=true;                              // только после успешной раскладки
 }
 
 /* =========================================================
@@ -1555,7 +1776,7 @@ function initStopsBuckets(){
 const WATER_LEVEL = 0.35; // Terrarium без батиметрии: море=0 занижено до -3, уровень моря фиксирован
 const BEACH_BAND = 4.5; // метров выше уровня воды — песчаная полоса на стыке
 
-const PORT_POLY=[[-1350,-2450],[-1350,-1900],[-1000,-1800],[-700,-1550],[-450,-1470],[-100,-1050],[1050,-1050],[1050,-2450]];
+/*v160 PORT_POLY moved above trees*/
 const portConcrete=new THREE.Color(0x8a8d90);
 function inPortPoly(x,z){ const p=PORT_POLY; let ins=false; for(let i=0,j=p.length-1;i<p.length;j=i++){ const xi=p[i][0],zi=p[i][1],xj=p[j][0],zj=p[j][1]; if(((zi>z)!==(zj>z))&&(x<(xj-xi)*(z-zi)/(zj-zi)+xi)) ins=!ins; } return ins; }
 function makeNoiseTex(size,base,amp,speck){
@@ -1630,6 +1851,16 @@ const skyDome=(function(){
     if(!BRIDGES.some(b=>b.roadIdx===STREETS.indexOf(_tb))){
       BRIDGES.push({path:_tb.path,width:3,rise:7,name:'Тещин міст',roadIdx:STREETS.indexOf(_tb),cls:'ped'});
     } } }
+    try{
+        for(const br of BRIDGES){
+            if(br.rise) continue;
+            try{
+                const _bs=closestS(br.path,-149,-1279);
+                const _pp=samplePath(br.path,_bs,false);
+                if(Math.hypot(_pp.x+149,_pp.z+1279)<15&&br.path.total>80){ br.rise=8; }
+            }catch(e){}
+        }
+    }catch(e){}
 /*@XINLINE:rail_data*/
 const sleeperTex=(function(){
     try{
@@ -1733,6 +1964,9 @@ const stopRoofG=new THREE.BoxGeometry(3.2,0.09,1.7); stopRoofG.translate(0,2.55,
 const stopBackG=new THREE.BoxGeometry(3.0,1.5,0.06); stopBackG.translate(0,1.45,-0.72);
 const stopSideG=new THREE.BoxGeometry(0.06,1.5,1.44); stopSideG.translate(0,1.45,0);
 const stopBenchG=new THREE.BoxGeometry(2.4,0.08,0.42); stopBenchG.translate(0,0.62,-0.35);
+const stopWoodSeatG=new THREE.BoxGeometry(1.8,0.09,0.45); stopWoodSeatG.translate(0,0.46,-0.70);
+const stopWoodBackG=new THREE.BoxGeometry(1.8,0.55,0.09); stopWoodBackG.translate(0,0.75,-0.45);
+const stopWoodLegG=new THREE.BoxGeometry(0.09,0.46,0.4); stopWoodLegG.translate(0,0.23,-0.70);
 const stopLegG=new THREE.BoxGeometry(0.08,0.58,0.36); stopLegG.translate(0,0.29,-0.35);
 const stopSignG=new THREE.BoxGeometry(0.5,0.5,0.04);
 const stopPoleG=new THREE.CylinderGeometry(0.045,0.045,2.6,6); stopPoleG.translate(0,1.3,0);
@@ -1773,7 +2007,7 @@ function stopModelGeo(){
 function stopModelMat(){
     try{
         if(window.__stopMat) return window.__stopMat;
-        window.__stopMat=new THREE.MeshLambertMaterial({color:0x2e3238,side:THREE.DoubleSide});
+        window.__stopMat=new THREE.MeshLambertMaterial({color:0x8f959e,side:THREE.DoubleSide});
         return window.__stopMat;
     }catch(e){ return null; }
 }
@@ -1784,23 +2018,46 @@ function loadChunkStops(cx,cz,chunkKey){
     const group=new THREE.Group();
     for(const si of idxList){
         const s=STOP_POINTS[si];
-        if(tooCloseToAnyStreet(s.x,s.z,0.2,null)) continue;/*v104*/
-        if(circleHitsBuilding({x:s.x,z:s.z},1.9)) continue;
-        if(archFloorAt(s.x,s.z)!==null) continue;
-        if(onRails(s.x,s.z,2.0)) continue;
         let nr=null;
-        try{ nr=nearestRoadProject(s.x,s.z); }catch(e){}
+        try{/*v159 main-first*/
+            let _best=null,_bd=1e18,_br=1;
+            for(const _o of queryStreets(s.x,s.z,30)){
+                if(_o.cls!=='main'&&_o.cls!=='service') continue;
+                if(_o.bridge) continue;
+                const _d=distanceToPath(_o.path,s.x,s.z);
+                const _rk=(_o.cls==='main')?0:1;
+                if(!_best||_rk<_br||(_rk===_br&&_d<_bd)){ _best=_o; _bd=_d; _br=_rk; }
+            }
+            if(_best) nr={street:_best,s:closestS(_best.path,s.x,s.z)};
+        }catch(e){}
         if(!nr||!nr.street) continue;
         const pp=samplePath(nr.street.path,nr.s,false);
-        const dx=s.x-pp.x, dz=s.z-pp.z;
-        const dd=Math.hypot(dx,dz);
-        if(dd>9) continue;
         const hw=Math.max(nr.street.width,nr.street.cls==='main'?6:5)/2;
-        if(dd<hw+1.0) continue;
-        const yaw=Math.atan2(pp.tx,pp.tz);
-        const toRx=pp.x-s.x, toRz=pp.z-s.z;
-        const face=Math.atan2(toRx,toRz);
-        const y=getTerrainY(s.x,s.z);
+        let px=s.x, pz=s.z;
+        {
+            const ox=s.x-pp.x, oz=s.z-pp.z;
+            const od=Math.hypot(ox,oz);
+            if(od<hw+1.0){
+                let nx=0, nz=0;
+                if(od>0.01){ nx=ox/od; nz=oz/od; } else { nx=-pp.tz; nz=pp.tx; }
+                px=pp.x+nx*(hw+2.2); pz=pp.z+nz*(hw+2.2);
+            }
+        }
+        if(tooCloseToAnyStreet(px,pz,0.2,null)) continue;/*v104*/
+        if(circleHitsBuilding({x:px,z:pz},1.9)) continue;
+        if(archFloorAt(px,pz)!==null) continue;
+        if(onRails(px,pz,2.0)) continue;
+        {
+            const fdx=px-pp.x, fdz=pz-pp.z;
+            if(Math.hypot(fdx,fdz)>9) continue;
+        }
+        const _tx=pp.tx, _tz=pp.tz;
+        let face=Math.atan2(_tx,_tz)+Math.PI/2;
+        {
+            const rx=pp.x-px, rz=pp.z-pz, rl=Math.hypot(rx,rz)||1;
+            if(Math.sin(face)*rx/rl+Math.cos(face)*rz/rl>0) face=Math.atan2(_tx,_tz)-Math.PI/2;
+        }
+        const y=getTerrainY(px,pz);
         const g=new THREE.Group();
         const add=(geo,mat,px,py,pz)=>{
             const m=new THREE.Mesh(geo,mat);
@@ -1809,15 +2066,17 @@ function loadChunkStops(cx,cz,chunkKey){
             return m;
         };
         try{ const _sgeo=stopModelGeo(), _smat=stopModelMat(); if(_sgeo&&_smat){ const _smm=new THREE.Mesh(_sgeo,_smat); _smm.position.set(0,0,0); g.add(_smm); } }catch(e){}
-        add(stopPoleG,stopFrameM,1.75,0,0.9);
-        add(stopSignG,stopSignM,1.75,2.75,0.9);
+        try{ const _sb=new THREE.Mesh(stopWoodSeatG,stopBenchM); _sb.position.set(0,0,0); g.add(_sb); const _bb=new THREE.Mesh(stopWoodBackG,stopBenchM); _bb.position.set(0,0,0); g.add(_bb); const _l1=new THREE.Mesh(stopWoodLegG,stopBenchM); _l1.position.set(-0.75,0,0); g.add(_l1); const _l2=new THREE.Mesh(stopWoodLegG,stopBenchM); _l2.position.set(0.75,0,0); g.add(_l2); }catch(e){}
+        add(stopPoleG,stopFrameM,1.75,0,-0.9);
+        add(stopSignG,stopSignM,1.75,2.75,-0.9);
+        try{ if(s.t&&s.t.length){ var _spmc=(window.__stopPlateM=window.__stopPlateM||{}); var _spck=s.t.slice().sort((a,b)=>a-b).join(','); var _sppm=_spmc[_spck]; if(!_sppm){ var _spcv=document.createElement('canvas'); _spcv.width=128; _spcv.height=128; var _spcc=_spcv.getContext('2d'); _spcc.fillStyle='#eef1f4'; _spcc.fillRect(0,0,128,128); _spcc.strokeStyle='#10203a'; _spcc.lineWidth=6; _spcc.strokeRect(3,3,122,122); _spcc.fillStyle='#10203a'; _spcc.textAlign='center'; _spcc.textBaseline='middle'; _spcc.font='bold 30px Arial'; var _sptx=s.t.slice().sort((a,b)=>b-a); for(var _ri=0;_ri<_sptx.length;_ri+=2){ var _rl=_sptx[_ri]+(_ri+1<_sptx.length?'  '+_sptx[_ri+1]:''); _spcc.fillText(_rl,64,26+(_ri>>1)*38); } _sppm=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(_spcv)}); _spmc[_spck]=_sppm; } var _sppq=new THREE.Mesh(window.__stopPlateG||(window.__stopPlateG=new THREE.PlaneGeometry(0.46,0.46)),_sppm); _sppq.position.set(1.75,2.75,-0.935); _sppq.rotation.y=Math.PI; g.add(_sppq); } }catch(e){}/*v174 stop route numbers on sign*/
         const pm=stopPosterMat();
         if(pm){ const ad=new THREE.Mesh(stopAdG,pm); ad.position.set(-1.52,1.45,0); ad.rotation.y=-Math.PI/2; g.add(ad); }
-        g.position.set(s.x,y,s.z);
+        g.position.set(px,y,pz);
         g.rotation.y=face;
         group.add(g);
         try{
-            destructibles.push({kind:'stop',mesh:g,x:s.x,z:s.z,y:y,radius:2.2,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey});
+            destructibles.push({kind:'stop',mesh:g,x:px,z:pz,y:y,radius:2.6,state:'standing',fallAngle:0,fallAxis:new THREE.Vector3(1,0,0),timer:0,chunkKey});
         }catch(e){}
     }
     return group.children.length?group:null;
@@ -1869,7 +2128,7 @@ function loadChunkGround(cx,cz){
         const z = g.minZ + (g.maxZ-g.minZ)*iz/g.segZ;
         for(let ix=ix0; ix<=ix1; ix++){
             const x = g.minX + (g.maxX-g.minX)*ix/g.segX;
-            const y = g.values[iz*(g.segX+1)+ix];
+            const y = portCarveY(x,z,g.values[iz*(g.segX+1)+ix]);/*v158*/
             vertices.push(x, y, z);
             uvs.push(ix/g.segX, iz/g.segZ);
             const jx=((ix*73856093)^(iz*19349663))>>>0;
@@ -1899,7 +2158,7 @@ function loadChunkGround(cx,cz){
     for(let iz=iz0; iz<iz1; iz++){
         for(let ix=ix0; ix<ix1; ix++){
             const a=iz*(g.segX+1)+ix, b=a+1, c=a+g.segX+1, d=c+1;
-            const va=g.values[a], vb=g.values[b], vc2=g.values[c], vd=g.values[d];
+            const va=portCarveY(g.minX+(g.maxX-g.minX)*ix/g.segX,g.minZ+(g.maxZ-g.minZ)*iz/g.segZ,g.values[a]), vb=portCarveY(g.minX+(g.maxX-g.minX)*(ix+1)/g.segX,g.minZ+(g.maxZ-g.minZ)*iz/g.segZ,g.values[b]), vc2=portCarveY(g.minX+(g.maxX-g.minX)*ix/g.segX,g.minZ+(g.maxZ-g.minZ)*(iz+1)/g.segZ,g.values[c]), vd=portCarveY(g.minX+(g.maxX-g.minX)*(ix+1)/g.segX,g.minZ+(g.maxZ-g.minZ)*(iz+1)/g.segZ,g.values[d]);/*v158*/
             if(va>WATER_LEVEL || vb>WATER_LEVEL || vc2>WATER_LEVEL || vd>WATER_LEVEL) continue;
             const x0 = g.minX + (g.maxX-g.minX)*ix/g.segX;
             const x1 = g.minX + (g.maxX-g.minX)*(ix+1)/g.segX;
@@ -3125,6 +3384,15 @@ function bridgeIdxByRoad(ri){
 const PED_COVERED_BY_STAIRS=new Set([3835,3738,3739,3740,3741,3742,3743,3744,3745,3746,3747,3748,3749,3750,3751,3752,3753,3754,3755,3756,3757]); // v26: дорожку закрывает лестница-объект
 // P1: шаг roads — самый тяжёлый (в замере ~65 мс в среднем, до 230 мс на чанк). Делаем из него генератор:
 // очередь выполняет его кусками по одной улице. Старое имя оставлено как синхронная обёртка.
+// P11: после снятия лимита перекрёстков стало ~11 тыс.; проверки «рядом есть перекрёсток» делаем по корзинам чанков
+function interNear(x,z,r){
+    const c=chunkOf(x,z);
+    for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+        const l=interByChunk.get(chunkKeyOf(c[0]+ax,c[1]+az)); if(!l) continue;
+        for(const i of l){ const it=INTERSECTIONS[i]; if(Math.abs(it.x-x)>r||Math.abs(it.z-z)>r) continue; if(Math.hypot(it.x-x,it.z-z)<r) return true; }
+    }
+    return false;
+}
 function loadChunkRoads(cx,cz){
     const g=loadChunkRoadsGen(cx,cz); let r;
     do{ r=g.next(); }while(!r.done);
@@ -3478,11 +3746,7 @@ function loadChunkCrossings(cx,cz){
         const c = OSM_DATA.crossings[ci];
         // Дубль зебры: рядом с вычисленным перекрёстком свою не рисуем —
         // там уже есть авто-переход по углам.
-        let dup=false;
-        for(const it of INTERSECTIONS){
-            if(Math.abs(it.x-c.x)>8||Math.abs(it.z-c.z)>8) continue;
-            if(Math.hypot(it.x-c.x,it.z-c.z)<7){ dup=true; break; }
-        }
+        let dup=interNear(c.x,c.z,7); // P11
         if(dup) continue;
         const sn2=snapZebraToRoad(c.x,c.z);
         if(!sn2) continue;
@@ -3710,10 +3974,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
     if(signalIdx){
         for(const si of signalIdx){
             const [x,z] = OSM_DATA.signals[si];
-            let covered=false;
-            for(const it of INTERSECTIONS){
-                if(Math.hypot(it.x-x,it.z-z)<20){ covered=true; break; }
-            }
+            let covered=interNear(x,z,20); // P11
             if(covered) continue;
             // Светофор обязан стоять ВНЕ проезжей части ЛЮБОЙ дороги:
             // точка сигнала — центр перекрёстка, поэтому ищем свободные
@@ -3728,6 +3989,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
                     if(circleHitsBuilding({x:cxp,z:czp},0.9)) continue;
                     if(archFloorAt(cxp,czp)!==null) continue;
                     if(tooCloseToAnyStreet(cxp,czp,2.5,null)) continue;
+                    try{ if(typeof onRails==='function'&&onRails(cxp,czp,2.0)) continue; }catch(e){}/*v160*/
                     if(placed.some(p=>Math.hypot(p[0]-cxp,p[1]-czp)<4)) continue;
                     for(let w=0;w<4;w++){
                         let bx=cxp, bz=czp, need=0;
@@ -3775,6 +4037,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
                 if(circleHitsBuilding({x:tx2,z:tz2},1.0)) continue;
                 if(archFloorAt(tx2,tz2)!==null) continue;
                 if(nearTreePoint(tx2,tz2,7)) continue;
+                try{ if(typeof inPortPoly==='function'&&inPortPoly(tx2,tz2)) continue; }catch(e){}/*v159*/
                 treeList.push(treeParams(tx2,tz2));
             }
         }
@@ -3806,6 +4069,7 @@ function loadChunkTreesAndLights(cx,cz,chunkKey){
             if(archFloorAt(tx,tz)!==null) return;
             // У арок не кучкуем: ни к уличным деревьям, ни друг к другу
             if(nearTreePoint(tx,tz,7)) return;
+            try{ if(typeof inPortPoly==='function'&&inPortPoly(tx,tz)) return; }catch(e){}/*v159*/
             for(const q of placedHere){ if(Math.hypot(q[0]-tx,q[1]-tz)<6) return; }
             placedHere.push([tx,tz]);
             treeList.push(treeParams(tx,tz));
@@ -3956,8 +4220,18 @@ function moverPose(r,dt){
     const rx=-p.tz, rz=p.tx;
     const mag=laneOffsetMagnitude(r.street)*r.dir;
     if(dt){ const k=Math.max(0,1-1.5*dt); r.ox=(r.ox||0)*k; r.oz=(r.oz||0)*k; }
-    const x=p.x+rx*mag+(r.ox||0), z=p.z+rz*mag+(r.oz||0);
-    const heading=Math.atan2(p.tx*r.dir,p.tz*r.dir);
+    let x=p.x+rx*mag+(r.ox||0), z=p.z+rz*mag+(r.oz||0);
+    let heading=Math.atan2(p.tx*r.dir,p.tz*r.dir);
+    { const T=r.turn; // P10
+      if(T){ if(T.st!==r.street){ r.turn=null; }
+        else{ const tau=((r.s-T.s0)*T.dir)/T.K; if(tau>=1||tau<0){ r.turn=null; } else { turnArcPose(T,tau,_ta); x=_ta.x+(r.ox||0); z=_ta.z+(r.oz||0); heading=_ta.h; } } } }
+    { // P10: ограничение угловой скорости курса (изломы полилиний улиц); разворот > 150° — сразу
+      if(r.hs===undefined) r.hs=heading;
+      if(dt){ let dh=heading-r.hs; while(dh>Math.PI) dh-=Math.PI*2; while(dh<-Math.PI) dh+=Math.PI*2;
+        const lim=Math.max(1.4,(r.speed||8)*0.35)*dt;
+        if(r.turn||Math.abs(dh)>2.6||Math.abs(dh)<=lim) r.hs=heading; else r.hs+=Math.sign(dh)*lim; }
+      heading=r.hs; }
+    r.hd=heading;
     const fx=Math.sin(heading), fz=Math.cos(heading);
     const y=computeDrivingY(x,z,heading,r.y);
     // v85: наклон по порогу — пересчет если сдвиг >1.5м или старше 30 кадров
@@ -3988,6 +4262,7 @@ function railRoute(kind,idx){
     return {flat,cum,total};
 }
 function railAt(route,s){
+    if(route.loop&&route.total>0){ s=((s%route.total)+route.total)%route.total; } // P9: замкнутый маршрут — адрес по кругу
     s=Math.max(0,Math.min(route.total,s));
     const cum=route.cum, flat=route.flat, n=flat.length/2;
     let lo=1, hi=n-1;
@@ -4006,6 +4281,14 @@ function setRailWheel(im,idx,x,y,z,yaw,spin,pitch,roll){
 }
 let locoIM=null, locoCabIM=null, wagonIM=null;
 const _rvM=new THREE.Matrix4(), _rvQ=new THREE.Quaternion(), _rvE=new THREE.Euler(), _rvP=new THREE.Vector3(), _rvS=new THREE.Vector3(1,1,1);
+function railPartOff(yaw,pitch,lx,ly,lz){
+  try{
+    var cp=Math.cos(pitch||0), sp=Math.sin(pitch||0);
+    var cy=Math.cos(yaw||0), sy=Math.sin(yaw||0);
+    var y1=ly*cp-lz*sp, z1=ly*sp+lz*cp;
+    return [lx*cy+z1*sy, y1, -lx*sy+z1*cy];
+  }catch(e){ return [lx,ly,lz]; }
+}/*v175 glue parts to body on slopes*/
 function setRailPart(im,idx,x,y,z,yaw,pitch,roll){
     _rvE.set(pitch||0,yaw,roll||0,'YXZ'); _rvQ.setFromEuler(_rvE); _rvP.set(x,y,z);
     _rvM.compose(_rvP,_rvQ,_rvS); im.setMatrixAt(idx,_rvM);
@@ -4063,6 +4346,23 @@ function tramHQMat(k){
     }
 }/*v119*/
 let tramHQIM0=null, tramHQIM1=null;
+// P3: createRailVehicles() выполняется РАНЬШЕ, чем присваивается MODELS.tramHQ (данные моделей стоят в конце скрипта),
+// поэтому детальный трамвай нужно создавать лениво — из applyTrainDetail(), когда данные уже есть.
+// Раньше initTramHQ была объявлена внутри блока if(_tspots.length){...}; в strict-режиме такая функция видна только
+// внутри блока, и проверка typeof initTramHQ==='function' в applyTrainDetail() всегда давала false.
+let __tramN=0;
+function initTramHQ(N){
+    if(tramHQIM0) return;
+    try{
+        N=N||__tramN; if(!N) return;
+        if(typeof MODELS!=='undefined'&&MODELS.tramHQ&&MODELS.tramTex){
+            const _tg=tramHQGeos();
+            tramHQIM0=new THREE.InstancedMesh(_tg[0],tramHQMat(0),N);
+            tramHQIM1=new THREE.InstancedMesh(_tg[1],tramHQMat(1),N);
+            for(const im of [tramHQIM0,tramHQIM1]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.visible=false; scene.add(im); }
+        }
+    }catch(e){ try{ window.__tramHQErr=String((e&&e.message)||e); console.warn('[tramHQ]',window.__tramHQErr); }catch(_){} }
+}
 let firTrunkGeo=null, firLeafGeo=null;
 function firGeos(){
     if(firTrunkGeo) return [firTrunkGeo,firLeafGeo];
@@ -4086,11 +4386,171 @@ function buildingTopAt(x,z){
    if(x<bld.minX||x>bld.maxX||z<bld.minZ||z>bld.maxZ)continue;
    if(!pointInPolygon(x,z,bld.polygon))continue;
    if(typeof archData!=='undefined'&&archData){const _ad=archData.get(idx);if(_ad){if(_ad.inner&&pointInPolygon(x,z,_ad.inner)){let _yy=-1e9;try{_yy=getTerrainY(x,z);}catch(e){}try{if(_ad.baseY!==undefined)_yy=_ad.baseY+YARD_LIFT;}catch(e){}if(_yy>top)top=_yy;continue;}}}
-   let y=0;try{y=getTerrainY(x,z)+(bld.h||0);}catch(e){continue;}
+   let y=0;try{ y=((bld.baseY!==undefined&&isFinite(bld.baseY))?bld.baseY:getTerrainY(x,z))+((OSM_DATA.buildings[idx]&&OSM_DATA.buildings[idx].h)||0); }catch(e){continue;} /*P2: bld.h не существует у записей коллизий -> крыша была на уровне земли*/
    if(y>top)top=y;
   }
   return top;
  }catch(e){return -1e9;}
+}
+// P2: прежняя логика «if(y>_top+1.5) двигаться свободно» давала true, когда точка вне здания (_top=-1e9), поэтому вертолёт
+// пролетал сквозь любые стены; а buildingTopAt() возвращал уровень земли, поэтому «крыш» не существовало.
+// Теперь: стена блокирует, пока НИЗ полозьев ниже крыши; над крышей — свободно; посадка на крышу/землю/мост; штраф как у машины.
+const HELI_R=4.2;                 // радиус по винту/хвосту для стен, м
+const HELI_CLR_CACHE={};
+function heliClearance(){         // расстояние от начала координат модели до низа полозьев (для heliLow < 0)
+    try{
+        const nm=(detailedModels&&MODELS.cars.heli)?'heli':'heliLow';
+        if(HELI_CLR_CACHE[nm]===undefined){
+            const g=carGeos(nm); g.dark.computeBoundingBox(); g.paint.computeBoundingBox();
+            HELI_CLR_CACHE[nm]=-Math.min(g.dark.boundingBox.min.y,g.paint.boundingBox.min.y)*0.67;
+        }
+        return HELI_CLR_CACHE[nm];
+    }catch(e){ return 0.3; }
+}
+function heliFloorAt(x,z){        // высота поверхности под вертолётом: земля/мост/крыша/пол двора
+    let f=-1e9; try{ f=getRoadY(x,z); }catch(e){ f=0; }
+    try{ const af=archFloorAt(x,z); if(af!==null&&af>f) f=af; }catch(e){}
+    const cands=queryGrid(x,z,3);
+    for(const idx of cands){
+        const b=buildings[idx]; if(!b) continue;
+        if(x<b.minX-1.8||x>b.maxX+1.8||z<b.minZ-1.8||z>b.maxZ+1.8) continue;
+        const a=archData.get(idx);
+        const roof=b.baseY+((OSM_DATA.buildings[idx]&&OSM_DATA.buildings[idx].h)||0);
+        if(roof<=f) continue;
+        const solid=(px,pz)=>{ if(a&&a.inner&&pointInPolygon(px,pz,a.inner)) return false; return pointInPolygon(px,pz,b.polygon); };
+        if(solid(x,z)||solid(x+1.8,z)||solid(x-1.8,z)||solid(x,z+1.8)||solid(x,z-1.8)) f=roof;
+    }
+    try{
+        for(const _vc of trafficCars){ if(!_vc||!_vc.position) continue; const _dx=_vc.position.x-x, _dz=_vc.position.z-z; if(_dx*_dx+_dz*_dz<4.84){ const _vy=_vc.position.y+1.6; if(_vy>f) f=_vy; } }
+    }catch(e){}
+    try{
+        for(const _pc of policeCars){ const _pp=_pc?(_pc.car||_pc):null; if(!_pp||!_pp.position) continue; const _dx=_pp.position.x-x, _dz=_pp.position.z-z; if(_dx*_dx+_dz*_dz<4.84){ const _vy=_pp.position.y+1.6; if(_vy>f) f=_vy; } }
+    }catch(e){}
+    try{
+        const _cc=chunkOf(x,z);
+        for(let _ax=-1;_ax<=1;_ax++) for(let _az=-1;_az<=1;_az++){
+            const _arr1=parkedByChunk.get(chunkKeyOf(_cc[0]+_ax,_cc[1]+_az)); if(_arr1) for(const _rc of _arr1){ const _dx=_rc.x-x,_dz=_rc.z-z; if(_dx*_dx+_dz*_dz<4.84){ const _vy=(_rc.y||0)+1.6; if(_vy>f) f=_vy; } }
+            const _arr2=moversByChunk.get(chunkKeyOf(_cc[0]+_ax,_cc[1]+_az)); if(_arr2) for(const _rc of _arr2){ const _dx=_rc.x-x,_dz=_rc.z-z; if(_dx*_dx+_dz*_dz<4.84){ const _vy=(_rc.y||0)+1.6; if(_vy>f) f=_vy; } }
+        }
+    }catch(e){}
+    try{
+        const _bc=brGrid().get(Math.floor(x/200)*100000+Math.floor(z/200));
+        if(_bc) for(const _br of _bc){
+            const _hw=Math.max(_br.width||6,6)/2+1.0;
+            if(distanceToPath(_br.path,x,z)>_hw) continue;
+            const _dy=bridgeDeckYAt(_br,x,z);
+            if(_dy>f) f=_dy;
+        }
+    }catch(e){}
+    try{/*v156 decks*/
+        const _cc2=chunkOf(x,z);
+        const _cx2=_cc2[0],_cz2=_cc2[1];
+        for(let _ax2=-1;_ax2<=1;_ax2++)for(let _az2=-1;_az2<=1;_az2++){
+            const _ncx=_cx2+_ax2,_ncz=_cz2+_az2;
+            const _spots=boatSpotsFor(_ncx,_ncz);
+            for(const _sp of _spots){
+                const _dx=_sp.x-x,_dz=_sp.z-z;
+                if(_dx*_dx+_dz*_dz<6.25){
+                    const _vy=WATER_LEVEL+BOAT_CFG.boatY+BOAT_DECK_H;
+                    if(_vy>f)f=_vy;
+                }
+            }
+            const _sh=shipSpotFor(_ncx,_ncz);
+            if(_sh){
+                const _dx=_sh.x-x,_dz=_sh.z-z;
+                const _d2=_dx*_dx+_dz*_dz;
+                if(_d2<484){
+                    const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MAIN;
+                    if(_vy>f)f=_vy;
+                }
+                if(_d2<900){
+                    const _yw0=shipYawFor(_ncx,_ncz,_sh);
+                    if(shipRectHit(_sh,_yw0,x,z,1,9.5,19.5,0,-1.8)){ const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MID; if(_vy>f)f=_vy; }
+                    if(shipRectHit(_sh,_yw0,x,z,1,9.5,12.5,0,-9.7)){ const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_TOP; if(_vy>f)f=_vy; }
+                }
+            }
+        }
+    }catch(e){}
+    try{/*v159 traffic decks*/
+        if(typeof __boatTraffic!=='undefined'){ for(const _tb of __boatTraffic){
+            if(_tb&&isFinite(_tb.x)){ const _tdx=_tb.x-x,_tdz=_tb.z-z;
+                if(_tdx*_tdx+_tdz*_tdz<6.25){ if(_tb.deckY>f)f=_tb.deckY; } } } }
+    }catch(e){}
+    try{
+        if(__patrolState.length>0){
+            for(let _pi=0;_pi<__patrolState.length;_pi++){
+                const _ps=__patrolState[_pi];
+                if(_ps&&isFinite(_ps.x)&&Math.abs(_ps.x)<1e17){
+                    const _dx=_ps.x-x,_dz=_ps.z-z;
+                    if(_dx*_dx+_dz*_dz<6.25){if(_ps.deckY>f)f=_ps.deckY;}
+                }
+            }
+        }else{
+            for(let _pi=0;_pi<PATROL_N;_pi++){
+                try{
+                    const _pp=patrolPos(_pi,__patrolT);
+                    const _dx=_pp.x-x,_dz=_pp.z-z;
+                    if(_dx*_dx+_dz*_dz<6.25){
+                        const _vy=WATER_LEVEL+BOAT_CFG.boatY+BOAT_DECK_H;
+                        if(_vy>f)f=_vy;
+                    }
+                }catch(e){}
+            }
+        }
+    }catch(e){}
+    try{
+        let _gy2=0;
+        try{_gy2=getTerrainY(x,z);}catch(e){}
+        if(_gy2<WATER_LEVEL&&f<WATER_LEVEL)f=WATER_LEVEL;
+    }catch(e){}
+    return f;
+}
+function heliBlockedAt(x,z,yBottom,r){   // true, если в этой точке стена здания ещё выше низа полозьев
+    const cands=queryGrid(x,z,r+2);
+    for(const idx of cands){
+        const b=buildings[idx]; if(!b) continue;
+        if(x<b.minX-r||x>b.maxX+r||z<b.minZ-r||z>b.maxZ+r) continue;
+        const roof=b.baseY+((OSM_DATA.buildings[idx]&&OSM_DATA.buildings[idx].h)||0);
+        if(yBottom>=roof-0.05) continue;                                  // над крышей — свободно
+        const a=archData.get(idx);
+        if(a&&a.inner&&pointInPolygon(x,z,a.inner)){                       // двор-колодец: открыт сверху, стены — по внутреннему контуру
+            if(yBottom<a.baseY+YARD_LIFT-0.05) return true;
+            if(distPointToPolygon(x,z,a.inner)<r) return true;
+            continue;
+        }
+        if(pointInPolygon(x,z,b.polygon)) return true;
+        if(distPointToPolygon(x,z,b.polygon)<r) return true;
+    }
+    try{/*v157 ship solid*/
+        const _cc3=chunkOf(x,z);
+        for(let _ax3=-1;_ax3<=1;_ax3++)for(let _az3=-1;_az3<=1;_az3++){
+            const _sh3=shipSpotFor(_cc3[0]+_ax3,_cc3[1]+_az3);
+            if(_sh3){
+                const _yw=shipYawFor(_cc3[0]+_ax3,_cc3[1]+_az3,_sh3);
+                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_TOP-0.05&&shipRectHit(_sh3,_yw,x,z,r,9.5,12.5,0,-9.7)) return true;
+                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MID-0.05&&shipRectHit(_sh3,_yw,x,z,r,9.5,19.5,0,-1.8)) return true;
+                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MAIN-0.05&&shipRectHit(_sh3,_yw,x,z,r,3.4,22,0,0)) return true;
+            }
+        }
+    }catch(e){}
+    try{/*v159 traffic solid*/
+        if(typeof __boatTraffic!=='undefined'){ for(const _tb of __boatTraffic){
+            if(_tb&&isFinite(_tb.x)&&Math.abs(_tb.x)<1e17){
+                const _yw3=(_tb.grp&&_tb.grp.rotation)?_tb.grp.rotation.y:0;
+                if(yBottom<_tb.deckY+0.2&&shipRectHit(_tb,_yw3,x,z,r,0.9,1.7)) return true;
+            } } }
+    }catch(e){}
+    try{
+        if(typeof __patrolState!=='undefined'&&__patrolState.length>0){
+            for(const _ps of __patrolState){
+                if(_ps&&isFinite(_ps.x)&&Math.abs(_ps.x)<1e17){
+                    const _yw2=(_ps.grp&&_ps.grp.rotation)?_ps.grp.rotation.y:0;
+                    if(yBottom<_ps.deckY+0.2&&shipRectHit(_ps,_yw2,x,z,r,0.9,1.7)) return true;
+                }
+            }
+        }
+    }catch(e){}
+    return false;
 }
 function updateHeli(dt){
     try{
@@ -4102,21 +4562,46 @@ function updateHeli(dt){
         const yaw=playerCar.rotation.y;
         const fx=Math.sin(yaw), fz=Math.cos(yaw);
         if(typeof playerSpeed==='undefined') playerSpeed=0;
-        if(fwd) playerSpeed=Math.min(28,playerSpeed+14*dt);
+        if(fwd) playerSpeed=Math.min((typeof progEffTopMps==='function'?progEffTopMps((typeof modelTopSpeed==='function'&&modelTopSpeed(SAVE&&SAVE.inv&&SAVE.inv.curCar))||28):((typeof modelTopSpeed==='function'&&modelTopSpeed(SAVE&&SAVE.inv&&SAVE.inv.curCar))||28)),playerSpeed+14*dt);/*v161*//*v177*/
         else if(rev) playerSpeed=Math.max(0,playerSpeed-20*dt);
         else playerSpeed*=Math.pow(0.5,dt);
-        const surfY=getRoadY(playerCar.position.x,playerCar.position.z);
-        const cruise=surfY+2+playerSpeed*1.1;
-        const targetY=Math.min(surfY+80,Math.max(surfY+1.2,cruise));
+        const CLR=heliClearance();
+        const x0=playerCar.position.x, z0=playerCar.position.z, y0=playerCar.position.y;
+        const gy=getRoadY(x0,z0);
+        const landed=!fwd&&playerSpeed<0.4;                       // нет газа и почти остановился -> садимся
+        const floorHere=heliFloorAt(x0,z0)+CLR;
+        const cruise=gy+2+playerSpeed*1.1;
+        const targetY=landed?floorHere:Math.min(gy+80*(typeof heliAltMult==='function'?heliAltMult():1),Math.max(floorHere,cruise))/*v161*/;
+        // --- горизонталь: 3D-столкновение со зданиями ---
         const stepX=fx*playerSpeed*dt, stepZ=fz*playerSpeed*dt;
-        {const _nx=playerCar.position.x+stepX,_nz=playerCar.position.z+stepZ;let _top=-1e9;try{_top=buildingTopAt(_nx,_nz);}catch(e){}if(playerCar.position.y>_top+1.5){playerCar.position.x=_nx;playerCar.position.z=_nz;}else{const moved=moveWithBuildingCollision(playerCar,stepX,stepZ,BODY_RADIUS);if(!moved){playerSpeed*=0.4;if(typeof collisionCooldown!=='undefined'&&collisionCooldown<=0&&typeof lowSpeed==='function'&&!lowSpeed()){collisionCooldown=1.0;try{addWanted(1);audioCrash('car');}catch(e){}}}}}/*v107*/
-        playerCar.position.y+=(targetY-playerCar.position.y)*Math.min(1,3*dt);
-        const gy=getRoadY(playerCar.position.x,playerCar.position.z);
-        try{const _rt=buildingTopAt(playerCar.position.x,playerCar.position.z);const _fl=Math.max(gy+1.2,_rt+1.0);if(playerCar.position.y<_fl){playerCar.position.y=_fl;if(playerSpeed<3)playerSpeed=0;}}catch(e){if(playerCar.position.y<gy+1.2)playerCar.position.y=gy+1.2;}/*v107*/
-        if(playerCar.position.y>gy+80) playerCar.position.y=gy+80;
+        let nx=x0+stepX, nz=z0+stepZ, hit=false;
+        const yb=y0-CLR;
+        if(playerSpeed>0.01&&!heliBlockedAt(x0,z0,yb,HELI_R)&&heliBlockedAt(nx,nz,yb,HELI_R)){
+            hit=true;
+            if(!heliBlockedAt(nx,z0,yb,HELI_R)){ nz=z0; }            // скольжение вдоль стены
+            else if(!heliBlockedAt(x0,nz,yb,HELI_R)){ nx=x0; }
+            else { nx=x0; nz=z0; }
+        }
+        playerCar.position.x=nx; playerCar.position.z=nz;
+        if(hit){
+            if(typeof lowSpeed==='function'&&lowSpeed()){ playerSpeed*=0.8; }                 // тихий контакт (<30 км/ч): без штрафа
+            else{ playerSpeed*=0.35; if(collisionCooldown<=0){ collisionCooldown=1.0; score=Math.max(0,score-200); addWanted(1); audioCrash('house'); } }
+        }
+        // --- вертикаль: ограничение скоростей, посадка на любую поверхность ---
+        let dy=(targetY-y0)*Math.min(1,3*dt);
+        dy=Math.max(-10*dt,Math.min(12*dt,dy));
+        let ny=y0+dy;
+        const floorNew=heliFloorAt(nx,nz)+CLR;
+        if(ny<floorNew){
+            const sink=Math.max(0,(y0-floorNew)/Math.max(dt,1e-3));
+            ny=floorNew;
+            if(sink*3.6>=30&&collisionCooldown<=0){ collisionCooldown=1.0; score=Math.max(0,score-200); addWanted(1); audioCrash('house'); } // жёсткая посадка
+            if(playerSpeed<3) playerSpeed=0;
+        }
+        playerCar.position.y=ny;
         playerCar.rotation.x=THREE.MathUtils.lerp(playerCar.rotation.x||0,THREE.MathUtils.clamp(-playerSpeed*0.012,-0.35,0.1),Math.min(1,4*dt));
         playerCar.rotation.z=THREE.MathUtils.lerp(playerCar.rotation.z||0,THREE.MathUtils.clamp((sL-sR+jx)*0.3,-0.4,0.4)/*v112*//*v105*/,Math.min(1,4*dt)); // v103: крен правильный
-        try{for(const ch of playerCar.children){if(ch.userData){if(ch.userData.rotor){if(playerSpeed>19.6){ch.visible=false;}else{ch.visible=true;if(playerSpeed>0.5){ch.rotation.y+=dt*(20+playerSpeed*1.2);}}}if(ch.userData.blur&&ch.material){if(playerSpeed>0.5){ch.visible=true;try{ch.material.opacity=(playerSpeed>19.6)?0.32:0.10+Math.min(0.22,playerSpeed*0.008);}catch(e){}}else{ch.visible=false;}}}}}catch(e){}/*v109*//*v107*/ // v103: винт крутится
+        try{for(const ch of playerCar.children){if(ch.userData){if(ch.userData.rotor){if(playerSpeed>19.6){ch.visible=false;}else{ch.visible=true;if(playerSpeed>0.5||!landed){ch.rotation.y+=dt*(20+playerSpeed*1.2);}}}if(ch.userData.blur&&ch.material){if(playerSpeed>0.5||!landed){ch.visible=true;try{ch.material.opacity=(playerSpeed>19.6)?0.32:0.10+Math.min(0.22,playerSpeed*0.008);}catch(e){}}else{ch.visible=false;}}}}}catch(e){}/*v109*//*v107*/ // v103: винт крутится
         playerCar.position.x=THREE.MathUtils.clamp(playerCar.position.x,DIST_MIN_X+3,DIST_MAX_X-3);
         playerCar.position.z=THREE.MathUtils.clamp(playerCar.position.z,DIST_MIN_Z+3,DIST_MAX_Z-3);
         if(typeof collisionCooldown!=='undefined'&&collisionCooldown>0){ collisionCooldown-=dt; if(collisionCooldown<0) collisionCooldown=0; }
@@ -4124,7 +4609,7 @@ function updateHeli(dt){
 }
 
 /*v104 water: boat+ship low/high, moored spawn, control*/
-const BOAT_CFG={boatSpeed:25,shipSpeed:9,boatY:-0.15,shipY:-3.6};/*v111*//*v113*/
+const BOAT_CFG={boatSpeed:25,shipSpeed:9,boatY:-0.15,shipY:0.8};/*v111*//*v113*/
 function isWaterCar(m){return m==='boat'||m==='ship'||m==='boatLow'||m==='shipLow';}
 function portWaterSpot(){
  try{
@@ -4144,9 +4629,10 @@ function portWaterSpot(){
 }
 function portTeleport(){
  try{
-  const s=portWaterSpot();
+  let sx=0,sz=-1600;
+  try{ if(!(getTerrainY(0,-1600)<WATER_LEVEL)){ const _pw=portWaterSpot(); sx=_pw.x; sz=_pw.z; } }catch(e){ try{ const _pw2=portWaterSpot(); sx=_pw2.x; sz=_pw2.z; }catch(e2){} }/*v158*/
   if(typeof playerCar!=='undefined'&&playerCar){
-   playerCar.position.x=s.x;playerCar.position.z=s.z;
+   playerCar.position.x=sx;playerCar.position.z=sz;
    playerCar.position.y=WATER_LEVEL+1.0;
    if(typeof playerSpeed!=='undefined') playerSpeed=0;
   }
@@ -4156,7 +4642,7 @@ function updateBoat(dt){
  try{
   const cur=(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar)||'boat';
   const ship=(cur==='ship'||cur==='shipLow');
-  const top=ship?BOAT_CFG.shipSpeed:BOAT_CFG.boatSpeed;
+  const top=(typeof modelTopSpeed==='function'&&modelTopSpeed(cur))||(ship?BOAT_CFG.shipSpeed:BOAT_CFG.boatSpeed);/*v161*/
   const rideY=WATER_LEVEL+(ship?BOAT_CFG.shipY:BOAT_CFG.boatY);
   const fwd=keys.w||keys.W||keys.KeyW||keys.ArrowUp||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y<-0.2);
   const rev=keys.s||keys.S||keys.KeyS||keys.ArrowDown||(typeof joystickActive!=='undefined'&&joystickActive&&joystickState.y>0.2);
@@ -4175,12 +4661,277 @@ function updateBoat(dt){
   playerCar.position.y+=(rideY-playerCar.position.y)*Math.min(1,3*dt);
   playerCar.rotation.x=THREE.MathUtils.lerp(playerCar.rotation.x||0,THREE.MathUtils.clamp(-playerSpeed*0.008,-0.2,0.08),Math.min(1,4*dt));
   playerCar.rotation.z=THREE.MathUtils.lerp(playerCar.rotation.z||0,THREE.MathUtils.clamp((sR-sL-jx)*0.2,-0.3,0.3)/*v112*/,Math.min(1,4*dt));
+  try{/*v161 water collisions size-aware*/
+    const _cur=(SAVE&&SAVE.inv&&SAVE.inv.curCar)||'boat';
+    const _isShip=(_cur==='ship'||_cur==='shipLow');
+    const _yw=playerCar.rotation.y;
+    const _fx=Math.sin(_yw),_fz=Math.cos(_yw);
+    const _bx=playerCar.position.x,_bz=playerCar.position.z;
+    const _phx=_isShip?3.4:1.0,_phz=_isShip?19:2.0;
+    const _dtB=(typeof dt!=='undefined')?dt:0.016;
+    const _spd=(typeof playerSpeed!=='undefined')?playerSpeed:0;
+    const _ox=_bx-_fx*_spd*_dtB,_oz=_bz-_fz*_spd*_dtB;
+    const _rel0=_isShip?[[0,0],[_fx*17,_fz*17],[-_fx*17,-_fz*17]]:[[0,0]];
+    const _allPts=[];
+    for(const _o of _rel0){ _allPts.push([_bx+_o[0],_bz+_o[1]]); _allPts.push([_ox+_o[0],_oz+_o[1]]); }
+    let _hit=null;
+    const _tryPt=(hx,hz,hr)=>{
+      for(const _q of _allPts){ const _dx=hx-_q[0],_dz=hz-_q[1]; if(_dx*_dx+_dz*_dz<hr*hr){ _hit={x:hx,z:hz,r:hr}; return true; } }
+      return false;
+    };
+    try{ for(const _tb of __boatTraffic){ if(!_tb) continue; if(_tryPt(_tb.x,_tb.z,3.0)){ _hit.tb=_tb; break; } } }catch(e){}
+    if(!_hit){ try{
+      const _cc0=chunkOf(_bx,_bz);
+      for(let _ax0=-1;_ax0<=1&&!_hit;_ax0++)for(let _az0=-1;_az0<=1&&!_hit;_az0++){
+        for(const _sp of boatSpotsFor(_cc0[0]+_ax0,_cc0[1]+_az0)){ if(_tryPt(_sp.x,_sp.z,3.0)) break; }
+      }
+    }catch(e){} }
+    if(!_hit){ try{
+      for(const _ps of __patrolState){
+        if(_ps&&isFinite(_ps.x)&&Math.abs(_ps.x)<1e17){ if(_tryPt(_ps.x,_ps.z,3.0)){ _hit.ps=_ps; break; } }
+      }
+    }catch(e){} }
+    if(!_hit){ try{
+      const _cc3=chunkOf(_bx,_bz);
+      for(let _ax3=-1;_ax3<=1&&!_hit;_ax3++)for(let _az3=-1;_az3<=1&&!_hit;_az3++){
+        const _sh3=shipSpotFor(_cc3[0]+_ax3,_cc3[1]+_az3);
+        if(_sh3){ const _yw3=shipYawFor(_cc3[0]+_ax3,_cc3[1]+_az3,_sh3);
+          for(const _q of _allPts){
+            if(shipRectHit(_sh3,_yw3,_q[0],_q[1],1.0,3.4,22,0,0)){ _hit={ship:_sh3,yaw:_yw3}; break; }
+          } }
+      }
+    }catch(e){} }
+    if(_hit){
+      if(_hit.ship){
+        try{
+          let _rel=_yw-_hit.yaw; while(_rel>Math.PI)_rel-=Math.PI*2; while(_rel<-Math.PI)_rel+=Math.PI*2;
+          const _cr=Math.abs(Math.cos(_rel)),_sr=Math.abs(Math.sin(_rel));
+          const _hx=3.4+_phx*_cr+_phz*_sr+1.0,_hz=22+_phx*_sr+_phz*_cr+1.0;
+          const _dx=_bx-_hit.ship.x,_dz=_bz-_hit.ship.z;
+          const _c=Math.cos(-_hit.yaw),_s=Math.sin(-_hit.yaw);
+          const _lx=_dx*_c-_dz*_s,_lz=_dx*_s+_dz*_c;
+          const _pxn=_hx-Math.abs(_lx),_pzn=_hz-Math.abs(_lz);
+          let _nx,_nz;
+          if(_pxn<_pzn){ const _sg=(_lx>=0)?1:-1; _nx=_sg*_hx; _nz=Math.max(-_hz,Math.min(_hz,_lz)); }
+          else { const _sg=(_lz>=0)?1:-1; _nz=_sg*_hz; _nx=Math.max(-_hx,Math.min(_hx,_lx)); }
+          playerCar.position.x=_hit.ship.x+_nx*_c+_nz*_s;
+          playerCar.position.z=_hit.ship.z-_nx*_s+_nz*_c;
+        }catch(e){}
+      }else{
+        try{
+          const _dx=_bx-_hit.x,_dz=_bz-_hit.z,_dl=Math.hypot(_dx,_dz)||1;
+          const _nx=_dx/_dl,_nz=_dz/_dl;
+          const _cy=Math.cos(-_yw),_sy=Math.sin(-_yw);
+          const _ex=_phx*Math.abs(_nx*_cy-_nz*_sy)+_phz*Math.abs(_nx*_sy+_nz*_cy)+1.0;
+          playerCar.position.x=_hit.x+_nx*(_hit.r+_ex); playerCar.position.z=_hit.z+_nz*(_hit.r+_ex);
+          if(_hit.tb){ _hit.tb.x-=_nx*1.0; _hit.tb.z-=_nz*1.0; }
+          if(_hit.ps&&_hit.ps.grp){ _hit.ps.x-=_nx*1.0; _hit.ps.z-=_nz*1.0; _hit.ps.grp.position.x=_hit.ps.x; _hit.ps.grp.position.z=_hit.ps.z; }
+        }catch(e){}
+      }
+      if(typeof collisionCooldown!=='undefined'&&collisionCooldown<=0){ collisionCooldown=1.0; playerSpeed*=0.5; try{score=Math.max(0,score-200);}catch(e){} try{addWanted(1);}catch(e){} try{audioCrash('car');}catch(e){} }
+    }
+  }catch(e){}
   playerCar.position.x=THREE.MathUtils.clamp(playerCar.position.x,DIST_MIN_X+3,DIST_MAX_X-3);
   playerCar.position.z=THREE.MathUtils.clamp(playerCar.position.z,DIST_MIN_Z+3,DIST_MAX_Z-3);
   if(typeof collisionCooldown!=='undefined'&&collisionCooldown>0){collisionCooldown-=dt;if(collisionCooldown<0)collisionCooldown=0;}
  }catch(e){}
 }
 function waterShoreFace(px,pz,fallback){try{for(var _rr=6;_rr<=192;_rr*=2){/*v115*/for(var _a=0;_a<8;_a++){var _dx=Math.cos(_a*0.7853982)*_rr,_dz=Math.sin(_a*0.7853982)*_rr,_t=0;try{_t=getTerrainY(px+_dx,pz+_dz);}catch(e){continue;}if(_t>WATER_LEVEL+0.3)return Math.atan2(_dx,_dz)+Math.PI/2;}};}catch(e){}return fallback;}/*v114*/
+/*v156 water decks: universal heli landing + moving patrol*/
+const BOAT_DECK_H=1.1;
+const SHIP_DECK_H=4.9;
+const PATROL_N=3;
+let __patrolT=0;
+const __patrolState=[];
+function patrolCenter(){
+    try{const s=portWaterSpot();return {x:s.x,z:s.z};}catch(e){return {x:-450,z:-1700};}
+}
+function patrolPos(i,t){
+    const c=patrolCenter();
+    const R=90+i*45;
+    const w=(i%2===0)?0.11:-0.08;
+    const a=t*w+i*2.094;
+    const x=c.x+Math.cos(a)*R;
+    const z=c.z+Math.sin(a)*R*0.7;
+    const yaw=Math.atan2(-Math.sin(a)*R*w,Math.cos(a)*R*0.7*w);
+    return {x:x,z:z,yaw:yaw};
+}
+function boatSpotsFor(cx,cz){
+    const out=[];
+    try{
+        const x0=DIST_MIN_X+cx*CHUNK_SIZE,z0=DIST_MIN_Z+cz*CHUNK_SIZE;
+        const xc=x0+CHUNK_SIZE/2,zc=z0+CHUNK_SIZE/2;
+        const probes=[[xc,zc],[x0+12,z0+12],[x0+CHUNK_SIZE-12,z0+12],[x0+12,z0+CHUNK_SIZE-12],[x0+CHUNK_SIZE-12,z0+CHUNK_SIZE-12]];
+        const wet=[];
+        for(const q of probes){try{if(getTerrainY(q[0],q[1])<WATER_LEVEL)wet.push(q);}catch(e){}}
+        if(wet.length<2)return out;
+        const h=Math.abs((cx*31+cz*17)|0);
+        const nb=2+(h%2);
+        for(let i=0;i<nb&&i<wet.length+1;i++){
+            const base=wet[i%wet.length];
+            const ox=((h>>(i*3))%40)-20,oz=((h>>(i*3+2))%40)-20;
+            const px=base[0]+ox,pz=base[1]+oz;
+            try{if(getTerrainY(px,pz)>=WATER_LEVEL)continue;}catch(e){continue;}
+            out.push({x:px,z:pz});
+        }
+    }catch(e){}
+    return out;
+}
+function shipSpotFor(cx,cz){
+    try{
+        const x0=DIST_MIN_X+cx*CHUNK_SIZE,z0=DIST_MIN_Z+cz*CHUNK_SIZE;
+        const xc=x0+CHUNK_SIZE/2,zc=z0+CHUNK_SIZE/2;
+        let inPort=false;
+        try{if(typeof inPortPoly==='function'){inPort=inPortPoly(xc,zc);}}catch(e){}
+        if(!inPort)return null;
+        const h=Math.abs((cx*31+cz*17)|0);
+        if(h%3!==0)return null;
+        const px=xc+((h>>5)%60)-30,pz=zc+((h>>7)%60)-30;
+        return {x:px,z:pz};
+    }catch(e){return null;}
+}
+function updatePatrolBoats(dt){
+    try{
+        __patrolT+=dt;
+        if(typeof scene==='undefined')return;
+        if(typeof carGeos==='undefined')return;
+        if(__patrolState.length===0){
+            for(let i=0;i<PATROL_N;i++){
+                try{
+                    const g=carGeos('boatLow');
+                    const pm=new THREE.Mesh(g.paint,new THREE.MeshLambertMaterial({color:0xf2f2f2,side:THREE.DoubleSide}));
+                    const dm=new THREE.Mesh(g.dark,waterDarkMat);
+                    pm.scale.setScalar(0.67);dm.scale.setScalar(0.67);
+                    const grp=new THREE.Group();
+                    grp.add(pm);grp.add(dm);
+                    scene.add(grp);
+                    __patrolState.push({grp:grp,x:1e18,z:0,deckY:-1e9});
+                }catch(e){}
+            }
+        }
+        for(let i=0;i<__patrolState.length;i++){
+            try{
+                const st=__patrolState[i];
+                const pp=patrolPos(i,__patrolT);
+                let ok=true;
+                try{if(getTerrainY(pp.x,pp.z)>=WATER_LEVEL&&isFinite(st.x)&&Math.abs(st.x)<1e17)ok=false;}catch(e){}
+                if(!ok)continue;
+                st.grp.position.set(pp.x,WATER_LEVEL+BOAT_CFG.boatY,pp.z);
+                st.grp.rotation.set(0,pp.yaw,0);
+                st.x=pp.x;st.z=pp.z;
+                st.deckY=WATER_LEVEL+BOAT_CFG.boatY+BOAT_DECK_H;
+            }catch(e){}
+        }
+    }catch(e){}
+}
+const SHIP_DECK_MAIN=1.5;/*v157*/
+const SHIP_DECK_TOP=8.2;/*v157*/
+const SHIP_DECK_MID=6.6;/*v158*/
+function shipYawFor(cx,cz,sh){
+    try{
+        const h=Math.abs((cx*31+cz*17)|0);
+        return waterShoreFace(sh.x,sh.z,((h>>9)%628)/100);
+    }catch(e){return 0;}
+}
+function shipRectHit(sh,yaw,x,z,r,hx,hz,ox,oz){
+    try{
+        const dx=x-sh.x,dz=z-sh.z;
+        const c=Math.cos(-yaw),s=Math.sin(-yaw);
+        const lx=dx*c-dz*s,lz=dx*s+dz*c;
+        const ox2=ox||0,oz2=oz||0;
+        return Math.abs(lx-ox2)<hx+r&&Math.abs(lz-oz2)<hz+r;
+    }catch(e){return false;}
+}
+function shipWinMat(){/*v158*/
+    if(window.__shipWinM) return window.__shipWinM;
+    try{ window.__shipWinM=new THREE.MeshBasicMaterial({color:0x9fc8e8,side:THREE.DoubleSide}); }catch(e){ return null; }/*v159*/
+    return window.__shipWinM;
+}
+function shipWinGeo(){/*v158*/
+    if(window.__shipWinG) return window.__shipWinG;
+    try{
+        const B=[[4.5,-52,32],[7.5,-52,32],[10.5,-50,28],[13.5,-50,26],[16.5,-48,6],[19.5,-40,-5]];/*v159*/
+        const pos=[];
+        for(const bd of B){
+            const y0=bd[0]-1.0,y1=bd[0]+1.0,z0=bd[1],z1=bd[2];
+            for(const sx of [-9.82,9.82]){/*v160*/
+                pos.push(sx,y0,z0, sx,y1,z0, sx,y1,z1, sx,y0,z0, sx,y1,z1, sx,y0,z1);
+            }
+        }
+        const g=new THREE.BufferGeometry();
+        g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+        g.computeVertexNormals();
+        window.__shipWinG=g; return g;
+    }catch(e){ return null; }
+}
+const WT_N=6;/*v159*/
+const __boatTraffic=[];
+function waterRandSpot(cx,cz,r0,r1){
+    try{
+        for(let k=0;k<14;k++){
+            const a=Math.random()*Math.PI*2, r=r0+Math.random()*(r1-r0);
+            const x=cx+Math.cos(a)*r, z=cz+Math.sin(a)*r;
+            let y=0;
+            try{ y=getTerrainY(x,z); }catch(e){ continue; }
+            if(y<WATER_LEVEL-0.5) return {x,z};
+        }
+    }catch(e){}
+    return null;
+}
+function updateWaterTraffic(dt){
+    try{
+        if(typeof scene==='undefined')return;
+        if(typeof carGeos==='undefined')return;
+        if(__boatTraffic.length===0){
+            for(let i=0;i<WT_N+2;i++){
+                try{
+                    const g=carGeos('boatLow');
+                    const police=i>=WT_N;
+                    const pm=new THREE.Mesh(g.paint,new THREE.MeshLambertMaterial({color:police?0xffffff:0xf2f2f2,side:THREE.DoubleSide}));
+                    const dm=new THREE.Mesh(g.dark,waterDarkMat);
+                    pm.scale.setScalar(0.67);dm.scale.setScalar(0.67);
+                    const grp=new THREE.Group(); grp.add(pm);grp.add(dm); scene.add(grp);
+                    const c=patrolCenter();
+                    __boatTraffic.push({grp:grp,police:police,x:c.x,z:c.z,yaw:0,speed:0,state:'moor',waitT:Math.random()*4,tx:c.x,tz:c.z,deckY:WATER_LEVEL+BOAT_CFG.boatY+BOAT_DECK_H});
+                }catch(e){}
+            }
+        }
+        let playerOnWater=false,px=0,pz=0;
+        try{ playerOnWater=isWaterCar(SAVE&&SAVE.inv&&SAVE.inv.curCar); if(playerCar){px=playerCar.position.x;pz=playerCar.position.z;} }catch(e){}
+        let wantLvl=0;
+        try{ wantLvl=wanted||0; }catch(e){}
+        for(const bb of __boatTraffic){
+            try{
+                const chase=bb.police&&playerOnWater&&wantLvl>0;
+                if(chase){ bb.tx=px; bb.tz=pz; bb.state='chase'; }
+                else if(bb.state==='chase'){ bb.state='cruise'; bb.waitT=0; }
+                if(bb.state==='moor'){
+                    bb.waitT-=dt;
+                    bb.speed+=(0-bb.speed)*Math.min(1,2*dt);
+                    if(bb.waitT<=0){ const s=waterRandSpot(bb.x,bb.z,60,400); if(s){bb.tx=s.x;bb.tz=s.z;bb.state='cruise';} else bb.waitT=3; }
+                }else{
+                    const dx=bb.tx-bb.x,dz=bb.tz-bb.z,d=Math.hypot(dx,dz);
+                    if(d<6&&!chase){ bb.state='moor'; bb.waitT=4+Math.random()*10; }
+                    const wy=Math.atan2(dx,dz);
+                    let dy=wy-bb.yaw; while(dy>Math.PI)dy-=Math.PI*2; while(dy<-Math.PI)dy+=Math.PI*2;
+                    bb.yaw+=Math.max(-1.2*dt,Math.min(1.2*dt,dy));
+                    const top=bb.police?14:10;
+                    bb.speed+=((chase?top:(d>30?top*0.7:2))-bb.speed)*Math.min(1,1.5*dt);
+                    let nx=bb.x+Math.sin(bb.yaw)*bb.speed*dt, nz=bb.z+Math.cos(bb.yaw)*bb.speed*dt;
+                    try{ if(getTerrainY(nx,nz)>WATER_LEVEL-0.3){ bb.yaw+=1.5*dt; nx=bb.x; nz=bb.z; bb.speed*=0.9; } }catch(e){}
+                    bb.x=nx; bb.z=nz;
+                    if(chase&&d<4){
+                        try{ if(typeof playerSpeed!=='undefined'&&playerSpeed<2){ try{ if(typeof progDemoteAtPlayer==='function') progDemoteAtPlayer(); }catch(e){} gameOver(t('caught')); } }catch(e){}/*v177*/
+                    }
+                }
+                const by=WATER_LEVEL+BOAT_CFG.boatY;
+                bb.grp.position.set(bb.x,by,bb.z);
+                bb.grp.rotation.set(0,bb.yaw,0);
+                bb.deckY=by+BOAT_DECK_H;
+            }catch(e){}
+        }
+    }catch(e){}
+}
 function loadChunkBoats(cx,cz,chunkKey){
  try{
   const x0=DIST_MIN_X+cx*CHUNK_SIZE, z0=DIST_MIN_Z+cz*CHUNK_SIZE;
@@ -4225,6 +4976,7 @@ function loadChunkBoats(cx,cz,chunkKey){
     const p1=new THREE.Mesh(g2.paint,new THREE.MeshLambertMaterial({color:0xd8d8d8,side:THREE.DoubleSide}));
     const d1=new THREE.Mesh(g2.dark,waterDarkMat);
     p1.scale.setScalar(0.35);d1.scale.setScalar(0.35);/*v111*/
+    try{ const _wg2=shipWinGeo(); if(_wg2){ const _wm2=new THREE.Mesh(_wg2,shipWinMat()); p1.add(_wm2); } }catch(e){}/*v158*/
     p1.position.set(px,WATER_LEVEL+BOAT_CFG.shipY,pz);
     d1.position.set(px,WATER_LEVEL+BOAT_CFG.shipY,pz);
     p1.rotation.y=waterShoreFace(px,pz,((h>>9)%628)/100);d1.rotation.y=p1.rotation.y;/*v114*/
@@ -4233,6 +4985,667 @@ function loadChunkBoats(cx,cz,chunkKey){
   }
   return group.children.length?group:null;
  }catch(e){return null;}
+}
+/* P9: РЕЛЬСОВАЯ СЕТЬ.
+   Проблемы старой схемы: (1) линии OSM склеивались «жадно» в цепочки с допуском 8 м, а на каждом свободном конце (в данных 71 разорванная
+   компонента трамвайной сети, 165 свободных концов) вагон разворачивался и ехал назад по ТОЙ ЖЕ колее; (2) ехали по оси одной из двух
+   параллельных колей в обе стороны, то есть половину пути — против правостороннего движения; (3) поезда ходили туда-обратно по одной
+   линии между её концами. Новая схема: узлы (концы линий, допуск 12 м) -> направленные рёбра. Для каждой линии ищется параллельный
+   «близнец» (вторая колея 1.5–8 м сбоку): разрешено только то направление, при котором близнец остаётся СЛЕВА (правая колея).
+   Одиночные пути разрешены в обе стороны. На узле берём ребро с наименьшим поворотом; тупик с близнецом — разворот на встречную колею. */
+function buildRailNet(rawLines,opt){
+    opt=opt||{}; const TOL=opt.tol||12, MINLEN=opt.minLen||20;
+    const lines=[];
+    rawLines.forEach((f,li)=>{
+        const pts=[]; for(let q=0;q<f.length;q+=2) pts.push([f[q],f[q+1]]);
+        if(pts.length<2) return;
+        let L=0; for(let i=1;i<pts.length;i++) L+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+        if(L<MINLEN) return;
+        lines.push({li,pts,L,fwd:true,bwd:true,twin:'none'});
+    });
+    // --- ресэмплинг (шаг ~4 м) и хэш для поиска параллельных соседей ---
+    const CELL=10, hash=new Map(), hk=(x,z)=>Math.floor(x/CELL)*100003+Math.floor(z/CELL);
+    lines.forEach((ln,id)=>{
+        ln.rs=[]; let carry=0;
+        for(let i=1;i<ln.pts.length;i++){
+            const a=ln.pts[i-1], b=ln.pts[i], dx=b[0]-a[0], dz=b[1]-a[1], l=Math.hypot(dx,dz)||1e-6, tx=dx/l, tz=dz/l;
+            for(let s=carry;s<l;s+=4){ const q={x:a[0]+tx*s,z:a[1]+tz*s,tx,tz,id}; ln.rs.push(q); const k=hk(q.x,q.z); let arr=hash.get(k); if(!arr){ arr=[]; hash.set(k,arr); } arr.push(q); }
+            carry=((l-carry)%4+4)%4; if(carry>=4) carry=0;
+        }
+    });
+    for(const ln of lines){
+        let R=0,Lc=0,n=0;
+        for(let i=0;i<ln.rs.length;i+=5){
+            const p=ln.rs[i]; n++;
+            let best=null, bd=1e9;
+            const cx=Math.floor(p.x/CELL), cz=Math.floor(p.z/CELL);
+            for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+                const arr=hash.get((cx+ax)*100003+(cz+az)); if(!arr) continue;
+                for(const q of arr){
+                    if(q.id===p.id) continue;
+                    const d=Math.hypot(q.x-p.x,q.z-p.z); if(d<1.5||d>8||d>=bd) continue;
+                    if(Math.abs(q.tx*p.tx+q.tz*p.tz)<0.9) continue;
+                    bd=d; best=q;
+                }
+            }
+            if(best){ const side=(best.x-p.x)*(-p.tz)+(best.z-p.z)*p.tx; if(side>0) R++; else Lc++; }
+        }
+        // колея определена, если параллельный сосед найден хотя бы на 15% длины (и не менее 3 точек); сторону решает большинство точек
+        if(n>0&&(R+Lc)>=Math.max(3,0.15*n)){
+            if(Lc>R){ ln.bwd=false; ln.twin='left'; } else { ln.fwd=false; ln.twin='right'; }   // близнец слева -> это правая колея для движения «вперёд»
+        }
+    }
+    // --- направленные рёбра ---
+    const edges=[];
+    for(const ln of lines){
+        if(ln.fwd) edges.push({line:ln,dir:1,pts:ln.pts,L:ln.L});
+        if(ln.bwd) edges.push({line:ln,dir:-1,pts:ln.pts.slice().reverse(),L:ln.L});
+    }
+    // --- узлы: кластеры концов (допуск TOL) ---
+    const nodes=[], nh=new Map(), nk=(x,z)=>Math.floor(x/TOL)*100003+Math.floor(z/TOL);
+    const nodeAt=(p)=>{
+        const cx=Math.floor(p[0]/TOL), cz=Math.floor(p[1]/TOL);
+        for(let ax=-1;ax<=1;ax++) for(let az=-1;az<=1;az++){
+            const arr=nh.get((cx+ax)*100003+(cz+az)); if(!arr) continue;
+            for(const nd of arr){ if(Math.hypot(nd.x-p[0],nd.z-p[1])<=TOL) return nd; }
+        }
+        const nd={x:p[0],z:p[1],out:[],id:nodes.length}; nodes.push(nd);
+        const k=nk(p[0],p[1]); let arr=nh.get(k); if(!arr){ arr=[]; nh.set(k,arr); } arr.push(nd); return nd;
+    };
+    for(const e of edges){
+        const n=e.pts.length, a=e.pts[0], b=e.pts[1], c=e.pts[n-2], d=e.pts[n-1];
+        let l1=Math.hypot(b[0]-a[0],b[1]-a[1])||1, l2=Math.hypot(d[0]-c[0],d[1]-c[1])||1;
+        e.sT=[(b[0]-a[0])/l1,(b[1]-a[1])/l1]; e.eT=[(d[0]-c[0])/l2,(d[1]-c[1])/l2];
+        e.sN=nodeAt(a); e.eN=nodeAt(d); e.sN.out.push(e);
+    }
+    return {lines,edges,nodes};
+}
+/*@XINLINE:tram_routes*/
+function tramRunLeg(flat){
+  const fl=[]; for(let q=0;q<flat.length;q+=2) fl.push(flat[q],flat[q+1]);
+  const cm=[0]; let tt=0;
+  for(let q=1;q<fl.length/2;q++){ tt+=Math.hypot(fl[q*2]-fl[(q-1)*2],fl[q*2+1]-fl[(q-1)*2+1]); cm.push(tt); }
+  return {flat:fl,cum:cm,total:tt,loop:false};
+}
+var __tramRunsCache=null;
+const TRAM_STOPS={'1':{s1:[195.4,623.0,1091.2,1685.8,2208.2,2674.3,3031.3,3427.4,4103.6,4405.8,5022.6,5922.9,6499.0,6968.1,7842.3,8053.2,8293.0,8904.8,9330.1,9671.0,10086.5,10526.6,10941.8,11739.6,12088.2,12425.9,12923.1,13455.7],s2:[0.0,807.8,1154.4,1497.5,2306.3,2715.2,3185.6,3626.1,3976.5,4361.4,4963.9,5186.8,5564.6,6270.5,6744.1,7323.9,8329.1,8884.0,9194.8,9843.6,10636.7,11109.6,11588.8,12184.3,12646.5,13094.1]},'5':{s1:[0.0,155.8,634.6,1067.7,1434.7,1965.7,2424.4,2839.5,3205.1,3759.7,4224.6,4749.4,5048.9,5410.8,5750.7,6323.3,6705.1,7020.6,7449.3,8495.7],s2:[0.0,660.2,1099.1,1518.6,1873.3,2222.1,2711.7,3093.8,3420.8,3769.6,4309.8,4752.2,5335.2,5650.1,6102.6,6558.6,7157.9,7532.0,7883.9,8352.2,8773.8]},'7':{s1:[0.0,337.0,764.6,1232.8,1827.4,2349.8,2815.9,3172.9,3569.0,4245.1,4547.4,5164.1,6064.5,6640.6,7109.7,7983.9,8194.7,8434.6,9046.4,9471.6,9812.6,10228.1,10668.2,11083.4,11881.2,12229.8,12567.4,13064.7,13359.3,14048.5,14396.6,14848.3,15365.4,15810.2,16076.7,16395.5,16743.8,17387.3,17658.9,18316.1,18845.5,19693.3,19963.1,20488.2,20852.9,21363.3,21846.1,22301.5,23079.5,23435.6,23875.3,24255.2,24677.5,25013.2,25253.2,25600.6,26020.1,26369.9,26601.2,26862.9,27479.5,27904.8,28355.0,28663.4,28874.8],s2:[7.2,167.4,468.2,976.3,1344.9,1965.3,2232.6,2443.8,2804.0,3229.1,3540.8,3757.8,4104.0,4550.3,4961.1,5361.3,5895.1,6367.7,6723.9,6948.6,7333.5,7922.9,8814.3,9135.6,9996.9,10901.6,11390.8,11896.6,12227.8,12558.6,12924.9,13317.1,13765.3,14231.5,14650.3,15163.2,16055.5,16402.1,16745.2,17554.0,17962.9,18433.3,18873.8,19224.2,19609.1,20211.6,20434.6,20812.3,21518.2,21991.8,22571.6,23576.8,24131.8,24442.5,25091.4,25486.4,25884.4,26357.3,26836.5,27432.0,27894.2,28341.8,28718.8]},'10':{s1:[0.0,266.5,585.3,933.6,1577.1,2102.0,2631.3,3543.5,4062.7,4417.4,4840.0,5243.3,5773.4,6280.0,6770.0,7184.7,7493.2,7837.1],s2:[0.0,93.7,405.1,731.1,1102.5,1711.4,2446.7,2684.9,3083.9,3511.4,4053.5,4951.2,5856.0,6345.1,6851.0,7182.2,7513.0,7879.2]},'12':{s1:[0.0,386.3,661.3,1017.1,1384.3,1813.8,2011.7,2343.0,2673.7,3040.0,3432.2,3880.5,4346.7,4765.4,5278.3,5594.1,6259.2,6756.0,7272.1,7645.9,8088.3,8346.8,8570.4,8932.9,9406.0,9751.1],s2:[0.0,317.7,619.5,877.3,1807.9,2250.7,2699.6,3448.0,4269.6,4617.7,5069.4,5586.5,6031.3,6297.8,6616.6,6964.9,7187.6,7650.8,7957.6,8344.0,8626.0,8969.6]},'13':{s1:[0.0,384.6,793.8,1520.7,1931.5,2331.7,2865.5,3338.1,3694.3,3919.0,4303.9,4893.3,5784.8,6106.1,6967.3,7868.8],s2:[0.0,676.3,1205.6,2053.5,2323.2,2848.3,3213.0,3723.4,4206.3,4661.7,5439.6,5795.8,6235.5,6689.8,7350.7,7736.5,8249.0]},'15':{s1:[0.0,386.3,661.3,1017.1,1384.3,1813.8,2011.7,2343.0,2673.7,3227.4,3507.1,3855.5,4244.9,4686.4,5062.3,5453.4,5888.7,6331.1,6589.6,6813.1,7175.7,7648.8,7993.9],s2:[0.0,317.7,619.5,877.3,1552.1,2244.4,2546.5,2928.3,3459.7,3708.1,4237.2,4503.8,4822.6,5170.8,5393.6,5856.8,6163.6,6550.0,6831.9,7175.5]},'17':{s1:[0.0,619.6,1492.6,1828.5,2170.6,2530.4,2927.2,3565.4,4105.3,4434.8,4849.6,5351.9,5704.0,6387.4,6883.9],s2:[0.0,300.3,1255.5,1506.5,1930.9,2380.4,2722.7,3173.0,3890.4,4296.5,4629.6,4889.9,5632.0,6196.2,6863.6]},'20':{s1:[0.0,883.0,1494.6,1966.9,2426.1,2705.0,3211.2,3883.5,4775.8,5282.6,5675.6,6048.1,6571.4,7281.9],s2:[0.0,424.9,972.1,1352.0,1748.2,2217.4,3104.3,3790.3,4322.6,4578.4,5030.6,5542.7,6054.5,6613.1,6897.4]},'21':{s1:[0.0,529.6,935.7,1453.9,1981.1,2599.8,2985.5,3386.7,3750.7,3969.2,4683.5],s2:[0.0,360.2,665.2,1023.8,1350.2,1754.6,2323.2,2869.0,3488.6,3787.3,4338.0]},'26':{s1:[0.0,676.3,1205.6,2053.5,2323.2,2848.3,3213.0,3723.4,4206.3,4661.7,5439.6,5795.8,6235.5,6615.3,7037.6,7373.3,7613.3,7960.7,8380.3,8730.0,8961.3,9223.0,9839.7,10265.0,10715.1,11023.6,11235.0],s2:[0.0,160.2,461.0,969.2,1337.7,1958.2,2225.4,2436.6,2796.8,3221.9,3533.6,3750.6,4096.9,4543.1,4953.9,5354.1,5887.9,6360.6,6716.7,6941.4,7326.3,7915.7,8807.2,9128.5,9989.7,10891.3]},'27':{s1:[0.0,407.8,762.9,1854.3,2175.1],s2:[176.7,597.7,1622.9,1903.3,2429.2]},'28':{s1:[0.0,380.4,822.3,1361.3,1716.7,2342.1,2721.2,3252.3,3710.9,4126.0,4491.6,4942.9,5552.5],s2:[0.0,352.3,638.4,1154.4,1469.3,1921.7,2377.8,2977.0,3329.9,3907.0,4267.9,4809.9,5275.0,5520.1]}};
+function tramRuns(){
+  if(__tramRunsCache) return __tramRunsCache;
+  __tramRunsCache=[];
+  for(const R of TRAM_ROUTES){
+    const l1=tramRunLeg(R.d1), l2=tramRunLeg(R.d2);
+    if(l1.total>100&&l2.total>100){ l1.stopS=((TRAM_STOPS[R.n]||{}).s1||null); l2.stopS=((TRAM_STOPS[R.n]||{}).s2||null); __tramRunsCache.push({num:R.n,legs:[l1,l2]}); }
+  }
+  return __tramRunsCache;
+}
+/*v172 explicit GPT routes terminus-to-terminus, r27 clipped, r13 labels from geometry, r15d2 way order fixed*/
+function tramWalkRails(fx,fz,ux,uz,tx,tz,maxLen){
+  try{
+    var wg=window.__railWalkG;
+    if(!wg){
+      wg={cell:60,map:new Map(),flats:[]};
+      for(const _f0 of RAIL_DATA.tram){ const _df=[]; for(var _q=0;_q<_f0.length-2;_q+=2){ var _ax=_f0[_q],_az=_f0[_q+1],_bx=_f0[_q+2],_bz=_f0[_q+3]; var _L=Math.hypot(_bx-_ax,_bz-_az); var _st=Math.max(1,Math.ceil(_L/20)); for(var _s=0;_s<_st;_s++){ _df.push(_ax+(_bx-_ax)*_s/_st,_az+(_bz-_az)*_s/_st); } } _df.push(_f0[_f0.length-2],_f0[_f0.length-1]); wg.flats.push(_df); }
+      for(var li=0;li<wg.flats.length;li++){ var f=wg.flats[li]; for(var q=0;q<f.length;q+=2){ var k=Math.floor(f[q]/60)*100003+Math.floor(f[q+1]/60); var a=wg.map.get(k); if(!a){a=[];wg.map.set(k,a);} a.push(li,q); } }
+      window.__railWalkG=wg;
+    }
+    var ul=Math.hypot(ux,uz)||1; ux/=ul; uz/=ul;
+    let px=fx,pz=fz,dx=ux,dz=uz,total=0,path=[[fx,fz]],guard=0,prevKey=null;
+    const seek=(x,z)=>{
+      let best=null;
+      const cx=Math.floor(x/60),cz=Math.floor(z/60);
+      for(let ax=-1;ax<=1;ax++)for(let az=-1;az<=1;az++){
+        const arr=wg.map.get((cx+ax)*100003+(cz+az)); if(!arr) continue;
+        for(let i=0;i<arr.length;i+=2){
+          const vx=wg.flats[arr[i]][arr[i+1]],vz=wg.flats[arr[i]][arr[i+1]+1];
+          const ox=vx-x,oz=vz-z,dd=Math.hypot(ox,oz);
+          if(dd>30||dd<0.5) continue;
+          const key=arr[i]+':'+arr[i+1];
+          if(key===prevKey) continue;
+          const al=(ox*dx+oz*dz)/(dd||1);
+          const sc=dd-30*al;
+          if(sc<28&&(!best||sc<best[0])) best=[sc,vx,vz,key];
+        }
+      }
+      return best;
+    };
+    while(guard++<4000){
+      if(Math.hypot(tx-px,tz-pz)<15){ path.push([tx,tz]); var fl=[]; for(const pp of path){ fl.push(pp[0],pp[1]); } return fl; }
+      const c=seek(px,pz);
+      if(!c) return null;
+      const nx=c[1],nz=c[2];
+      const sl=Math.hypot(nx-px,nz-pz)||1;
+      dx=(nx-px)/sl; dz=(nz-pz)/sl;
+      total+=sl;
+      if(total>(maxLen||900)) return null;
+      const lp=path[path.length-1];
+      if(Math.hypot(nx-lp[0],nz-lp[1])>=0.5) path.push([nx,nz]);
+      prevKey=c[3]; px=nx; pz=nz;
+    }
+    return null;
+  }catch(e){ return null; }
+}
+function tramConn(net,fx,fz,ux,uz,tx,tz){
+  try{
+    var r=null;
+    try{ r=tramLoopConn(net,fx,fz,tx,tz); }catch(e){}
+    if(r&&r.length) return r;
+    return tramWalkRails(fx,fz,ux,uz,tx,tz,900);
+  }catch(e){ return null; }
+}/*v174 follow rendered rails into the loop, BFS first*/
+function tramLoopConn(net,fx,fz,tx,tz){
+  try{
+    var bestA=null,bdA=1e18,bestB=null,bdB=1e18;
+    for(const nd of net.nodes){
+      var da=Math.hypot(nd.x-fx,nd.z-fz);
+      if(da<bdA){bdA=da;bestA=nd;}
+      var db=Math.hypot(nd.x-tx,nd.z-tz);
+      if(db<bdB){bdB=db;bestB=nd;}
+    }
+    if(!bestA||!bestB||bdA>40||bdB>40) return null;
+    var dist=new Map(),prN=new Map(),prE=new Map(),q=[bestA];
+    dist.set(bestA,0);
+    var found=null,gd=0;
+    while(q.length&&gd++<20000){
+      var cur=q.shift();
+      if(cur===bestB){ found=cur; break; }
+      var cd=dist.get(cur);
+      if(cd>600) continue;
+      var outs=[];
+      try{ outs=cur.out||[]; }catch(e){}
+      for(const e of outs){
+        var nl=cd+((e&&e.L)||20);
+        if(nl>600) continue;
+        var nn=null;
+        try{ nn=e.eN; }catch(_){}
+        if(!nn) continue;
+        if(!dist.has(nn)||nl<dist.get(nn)-1e-6){ dist.set(nn,nl); prN.set(nn,cur); prE.set(nn,e); q.push(nn); }
+      }
+    }
+    if(!found) return null;
+    var path=[],nd2=found,g2=0;
+    while(nd2&&g2++<500){ var ee=prE.get(nd2); if(!ee) break; path.push(ee); nd2=prN.get(nd2); if(nd2===bestA) break; }
+    path=path.reverse();
+    if(!path.length) return [];
+    var rr=null;
+    try{ rr=railRouteFromEdges(path,false); }catch(e){ return null; }
+    if(!rr||!rr.flat||rr.total>600) return null;
+    return rr.flat;
+  }catch(e){ return null; }
+}
+function tramLoopFor(gr,net){
+  try{
+    const A=gr.legs[0], B=gr.legs[1];
+    const a0=[A.flat[0],A.flat[1]], a1=[A.flat[A.flat.length-2],A.flat[A.flat.length-1]];
+    const b0=[B.flat[0],B.flat[1]], b1=[B.flat[B.flat.length-2],B.flat[B.flat.length-1]];
+    const gB=Math.hypot(b0[0]-a1[0],b0[1]-a1[1]), gA=Math.hypot(a0[0]-b1[0],a0[1]-b1[1]);
+    let cB=null,cA=null;
+    const _tAx=A.flat[A.flat.length-2]-A.flat[A.flat.length-4], _tAz=A.flat[A.flat.length-1]-A.flat[A.flat.length-3];
+    const _tBx=B.flat[B.flat.length-2]-B.flat[B.flat.length-4], _tBz=B.flat[B.flat.length-1]-B.flat[B.flat.length-3];
+    try{ cB=tramConn(net,a1[0],a1[1],_tAx,_tAz,b0[0],b0[1]); }catch(e){}
+    try{ cA=tramConn(net,b1[0],b1[1],_tBx,_tBz,a0[0],a0[1]); }catch(e){}
+    if((cB===null&&gB>25)||(cA===null&&gA>25)) return null;
+    const flat=[];
+    const push=(f,skipFirst)=>{ for(let q=(skipFirst?2:0);q<f.length;q+=2){ if(flat.length>=2){ const lx=flat[flat.length-2],lz=flat[flat.length-1]; if(Math.hypot(f[q]-lx,f[q+1]-lz)<0.05) continue; } flat.push(f[q],f[q+1]); } };
+    push(A.flat,false);
+    flat.push(a1[0],a1[1]);
+    const idxB=flat.length/2-1;
+    if(cB&&cB.length) push(cB,true);
+    flat.push(b0[0],b0[1]);
+    const idxB2=flat.length/2-1;
+    push(B.flat,false);
+    flat.push(b1[0],b1[1]);
+    if(cA&&cA.length) push(cA,true);
+    flat.push(a0[0],a0[1]);
+    const cm=[0]; let tt=0;
+    for(let q=1;q<flat.length/2;q++){ tt+=Math.hypot(flat[q*2]-flat[(q-1)*2],flat[q*2+1]-flat[(q-1)*2+1]); cm.push(tt); }
+    const sB=(idxB>=0&&idxB<cm.length)?cm[idxB]:0;
+    let off2=tt; if(idxB2>=0&&idxB2<cm.length) off2=cm[idxB2];
+    const _s1=(A.stopS||[]), _s2=(B.stopS||[]);
+    const _ss=_s1.concat(_s2.map(s=>Math.round((s+off2)*10)/10));
+    return {flat:flat,cum:cm,total:tt,loop:true,dwellS:[sB],stopS:_ss};
+  }catch(e){ return null; }
+}/*v173 physical loop turnaround following rails, dwell 8s at termini*/
+function railNextEdge(net,e){
+    const cands=e.eN.out.filter(c=>!(c.line===e.line&&c.dir===-e.dir));
+    let best=null, bs=-9;
+    for(const c of cands){ const dot=e.eT[0]*c.sT[0]+e.eT[1]*c.sT[1]; if(dot>=0.2&&dot>bs){ bs=dot; best=c; } }   // поворот не круче ~78°
+    if(best) return best;
+    for(const c of cands){ if(c.line===e.line) continue; const dot=e.eT[0]*c.sT[0]+e.eT[1]*c.sT[1]; if(dot>bs){ bs=dot; best=c; } }   // тупик с близнецом: разворот на встречную колею
+    if(best) return best;
+    for(const c of e.eN.out){ if(c.line===e.line&&c.dir===-e.dir) return c; }                                              // одиночный путь: разворот на той же колее
+    return null;
+}
+function railRouteFromEdges(list,close){
+    const flat=[]; let last=null;
+    for(const e of list){
+        for(const p of e.pts){ if(last&&Math.hypot(p[0]-last[0],p[1]-last[1])<0.05) continue; flat.push(p[0],p[1]); last=p; }
+    }
+    if(close&&flat.length>=4&&Math.hypot(flat[0]-last[0],flat[1]-last[1])>0.05) flat.push(flat[0],flat[1]);
+    const cum=[0]; let total=0;
+    for(let i=1;i<flat.length/2;i++){ total+=Math.hypot(flat[i*2]-flat[(i-1)*2],flat[i*2+1]-flat[(i-1)*2+1]); cum.push(total); }
+    return {flat,cum,total,loop:!!close};
+}
+function railCycles(net,minTotal){
+    const visited=new Set(), cycles=[], tails=[];
+    const order=net.edges.slice().sort((a,b)=>b.L-a.L);
+    for(const e0 of order){
+        if(visited.has(e0)) continue;
+        const idx=new Map(), path=[]; let e=e0;
+        while(e&&!idx.has(e)&&!visited.has(e)){ idx.set(e,path.length); path.push(e); e=railNextEdge(net,e); }
+        let cyc=null;
+        if(e&&idx.has(e)) cyc=path.slice(idx.get(e));
+        for(const p of path) visited.add(p);
+        if(cyc){ let tot=0; for(const c of cyc) tot+=c.L; if(tot>=minTotal) cycles.push(cyc); }
+        else if(path.length) tails.push(path);
+    }
+    return {cycles,tails};
+}
+function railNexts(net,e){                      // все допустимые продолжения: прямые (поворот <=78°), иначе встречная колея
+    const out=[]; const cands=e.eN.out.filter(c=>!(c.line===e.line&&c.dir===-e.dir));
+    for(const c of cands){ const dot=e.eT[0]*c.sT[0]+e.eT[1]*c.sT[1]; if(dot>=0.2) out.push(c); }
+    if(out.length) return out;
+    for(const c of cands){ if(c.line!==e.line) out.push(c); }                      // тупик с близнецом
+    if(out.length) return out;
+    for(const c of e.eN.out){ if(c.line===e.line&&c.dir===-e.dir) out.push(c); }   // одиночный путь
+    return out;
+}
+function railCycleThrough(net,e0,maxLen){        // кратчайший замкнутый маршрут через ребро e0 (Дейкстра по рёбрам)
+    const dist=new Map(), prev=new Map(); const heap=[[e0.L,e0]]; dist.set(e0,e0.L);
+    const startKey=e0; let found=null;
+    while(heap.length){
+        heap.sort((a,b)=>a[0]-b[0]); const [dd,e]=heap.shift();
+        if(dd>dist.get(e)+1e-6) continue; if(dd>maxLen) break;
+        for(const c of railNexts(net,e)){
+            if(c===startKey){ found=e; heap.length=0; break; }
+            const nd=dd+c.L; if(nd>maxLen) continue;
+            if(!dist.has(c)||nd<dist.get(c)-1e-6){ dist.set(c,nd); prev.set(c,e); heap.push([nd,c]); }
+        }
+    }
+    if(!found) return null;
+    const path=[]; let e=found; while(e){ path.push(e); if(e===e0) break; e=prev.get(e); }
+    return path.reverse();
+}
+function railCoverCycles(net,minTotal,maxLen,maxRoutes){
+    const covered=new Set(), routes=[];
+    const order=net.edges.slice().sort((a,b)=>b.L-a.L);
+    for(const e0 of order){
+        if(covered.has(e0)) continue;
+        if(routes.length>=maxRoutes) break;
+        const cyc=railCycleThrough(net,e0,maxLen);
+        if(!cyc){ covered.add(e0); continue; }
+        let tot=0; for(const c of cyc) tot+=c.L;
+        for(const c of cyc) covered.add(c);
+        if(tot>=minTotal) routes.push(cyc);
+    }
+    return routes;
+}
+/* P9: ПАРАМЕТРЫ рельсового парка — меняются здесь, логика от них не зависит */
+const RAIL_PARAMS={
+    TRAM_TARGET_COUNT:372,       // желаемое число трамвайных вагонов (в v152 было 372; реальное число = min(цель, лимиты ниже))
+    TRAM_MIN_SPACING_M:120,      // минимальный интервал между вагонами на одном маршруте, м
+    TRAM_MAX_PER_ROUTE:12,       // не больше вагонов на один маршрут
+    TRAM_MIN_ROUTE_M:300,        // короче — маршрут не создаётся
+    TRAM_COVER_MAX_ROUTES:60,    // сколько дополнительных замкнутых маршрутов строить через рёбра вне «прямых» циклов
+    TRAM_COVER_MAX_LEN_M:40000,  // максимальная длина такого маршрута, м
+    NET_JOIN_TOL_M:12,           // допуск склейки концов линий в узел сети, м
+    TRAM_MIN_LINE_M:40,          // линии короче игнорируются (трамвай)
+    TRAIN_MIN_LINE_M:60,         // то же для железной дороги
+    TRAIN_MAX_LOOP_M:60000       // поиск замкнутого маршрута поезда не длиннее, м
+};
+function dedupTramFlats(flats){/*v158*/
+    try{
+        const order=flats.map((f,i)=>({i,L:railLen(f)})).sort((a,b)=>b.L-a.L);
+        const hash=new Map();
+        const pts=(f)=>{ const o=[]; for(let q=0;q<f.length;q+=2) o.push([f[q],f[q+1]]); return o; };
+        const kept=[];
+        for(const o of order){
+            const f=flats[o.i];
+            const P0=pts(f);
+            const per={};
+            for(const p of P0){
+                const cx=Math.floor(p[0]/1.5),cz=Math.floor(p[1]/1.5);
+                const seen={};
+                for(let ax=-1;ax<=1;ax++)for(let az=-1;az<=1;az++){
+                    const arr=hash.get((cx+ax)+':'+(cz+az)); if(!arr) continue;
+                    for(const q of arr){ const dx=q[0]-p[0],dz=q[1]-p[1]; if(dx*dx+dz*dz<2.25&&!seen[q[2]]){ seen[q[2]]=1; per[q[2]]=(per[q[2]]||0)+1; } }
+                }
+            }
+            let dup=false;
+            for(const k in per){ if(per[k]>=P0.length*0.5){ dup=true; break; } }
+            if(dup){ continue; }
+            kept.push(o.i);
+            for(const p of P0){
+                const k=Math.floor(p[0]/1.5)+':'+Math.floor(p[1]/1.5); let arr=hash.get(k); if(!arr){arr=[];hash.set(k,arr);} arr.push([p[0],p[1],o.i]);
+            }
+        }
+        kept.sort((a,b)=>a-b);
+        return kept.map(i=>flats[i]);
+    }catch(e){ return flats; }
+}
+function buildTramSpots(spots){
+    const P=RAIL_PARAMS;
+    const tramFlats=dedupTramFlats(RAIL_DATA.tram);/*v158*/
+    try{/*v159 connectors+bridges*/
+        const _ke=[];
+        for(const _f of tramFlats){ const _n=_f.length; if(_n>=4){ _ke.push([_f[0],_f[1]]); _ke.push([_f[_n-2],_f[_n-1]]); } }
+        const _kenear=(x,z,r)=>{ for(const _e of _ke){ const _dx=_e[0]-x,_dz=_e[1]-z; if(_dx*_dx+_dz*_dz<r*r) return true; } return false; };
+        for(const _f of RAIL_DATA.tram){
+            if(tramFlats.indexOf(_f)>=0) continue;
+            const _L=railLen(_f); if(_L<12||_L>=P.TRAM_MIN_LINE_M) continue;
+            const _n=_f.length;
+            if(_kenear(_f[0],_f[1],15)&&_kenear(_f[_n-2],_f[_n-1],15)){ tramFlats.push(_f); _ke.push([_f[0],_f[1]]); _ke.push([_f[_n-2],_f[_n-1]]); }
+        }
+        const _ends=[];
+        for(const _f of tramFlats){
+            const _n=_f.length; if(_n<4) continue;
+            const _dux=_f[2]-_f[0],_duz=_f[3]-_f[1],_ul=Math.hypot(_dux,_duz)||1;
+            const _dvx=_f[_n-2]-_f[_n-4],_dvz=_f[_n-1]-_f[_n-3],_vl=Math.hypot(_dvx,_dvz)||1;
+            _ends.push({x:_f[0],z:_f[1],tx:-_dux/_ul,tz:-_duz/_ul});
+            _ends.push({x:_f[_n-2],z:_f[_n-1],tx:_dvx/_vl,tz:_dvz/_vl});
+        }
+        const _dead=(e)=>{
+            for(const o of _ends){ if(o===e) continue; const _dx=o.x-e.x,_dz=o.z-e.z; if(_dx*_dx+_dz*_dz<144) return false; }
+            return true;
+        };
+        const _usedB=new Set();
+        let _nb=0;
+        for(let _a=0;_a<_ends.length&&_nb<40;_a++){
+            if(_usedB.has(_a)||!_dead(_ends[_a])) continue;
+            const A=_ends[_a];
+            let _bi=-1,_bd=1e18;
+            for(let _b=0;_b<_ends.length;_b++){
+                if(_b===_a||_usedB.has(_b)||!_dead(_ends[_b])) continue;
+                const B=_ends[_b];
+                const _dx=B.x-A.x,_dz=B.z-A.z;
+                const _d=Math.hypot(_dx,_dz);
+                if(_d<8||_d>30) continue;
+                if((A.tx*_dx+A.tz*_dz)/_d<0.42) continue;
+                if((B.tx*(-_dx)+B.tz*(-_dz))/_d<0.42) continue;
+                if(_d<_bd){ _bd=_d; _bi=_b; }
+            }
+            if(_bi<0) continue;
+            const B=_ends[_bi];
+            let _ok=true;
+            for(const _t of [0.25,0.5,0.75]){
+                const _qx=A.x+(B.x-A.x)*_t,_qz=A.z+(B.z-A.z)*_t;
+                try{ if(circleHitsBuilding({x:_qx,z:_qz},2.5)){ _ok=false; break; } }catch(e){}
+            }
+            if(!_ok) continue;
+            const _h=Math.max(4,Math.min(12,_bd*0.33));
+            const _c1x=A.x+A.tx*_h,_c1z=A.z+A.tz*_h,_c2x=B.x+B.tx*_h,_c2z=B.z+B.tz*_h;
+            const _bf=[];
+            for(let _s=0;_s<=8;_s++){
+                const _t=_s/8,_u=1-_t;
+                _bf.push(_u*_u*_u*A.x+3*_u*_u*_t*_c1x+3*_u*_t*_t*_c2x+_t*_t*_t*B.x);
+                _bf.push(_u*_u*_u*A.z+3*_u*_u*_t*_c1z+3*_u*_t*_t*_c2z+_t*_t*_t*B.z);
+            }
+            tramFlats.push(_bf); RAIL_DATA.tram.push(_bf); window.__tramBridges=(window.__tramBridges||0)+1;
+            _usedB.add(_a); _usedB.add(_bi); _nb++;
+        }
+    }catch(e){}
+    const net=buildRailNet(tramFlats,{tol:P.NET_JOIN_TOL_M,minLen:P.TRAM_MIN_LINE_M});
+    const cy=railCycles(net,P.TRAM_MIN_ROUTE_M);
+    const cover=railCoverCycles(net,P.TRAM_MIN_ROUTE_M,P.TRAM_COVER_MAX_LEN_M,P.TRAM_COVER_MAX_ROUTES);
+    const routes=[]; let sumT=0;
+    for(const cyc of cy.cycles.concat(cover)){ const route=railRouteFromEdges(cyc,true); if(route.total>=P.TRAM_MIN_ROUTE_M){ routes.push(route); sumT+=route.total; } }
+    if(!routes.length){ try{ window.__tramFallback=1; for(const f of tramFlats){ if(railLen(f)<300) continue; const fl=[]; for(let q=0;q<f.length;q+=2) fl.push(f[q],f[q+1]); const cm=[0]; let tt=0; for(let q=1;q<fl.length/2;q++){ tt+=Math.hypot(fl[q*2]-fl[(q-1)*2],fl[q*2+1]-fl[(q-1)*2+1]); cm.push(tt); } const rt={flat:fl,cum:cm,total:tt,loop:false}; if(rt.total>=300) routes.push(rt); } }catch(e){} }
+    try{/*v158 DISABLED*/if(false){
+        const _cell=new Set();
+        for(const _r of routes){
+            const _fl=_r.flat;
+            for(let _i=0;_i<_fl.length;_i+=2){ _cell.add(Math.floor(_fl[_i]/30)+':'+Math.floor(_fl[_i+1]/30)); }
+        }
+        const _cov=(x,z)=>{
+            const _cx=Math.floor(x/30),_cz=Math.floor(z/30);
+            for(let _a=-1;_a<=1;_a++)for(let _b=-1;_b<=1;_b++){ if(_cell.has((_cx+_a)+':'+(_cz+_b))) return true; }
+            return false;
+        };
+        for(const _f of RAIL_DATA.tram){
+            if(railLen(_f)<P.TRAM_MIN_ROUTE_M) continue;
+            const _N=_f.length>>1;
+            let _anyCov=false;
+            for(const _qi of [_N>>2,_N>>1,(3*_N)>>2]){ if(_cov(_f[_qi*2],_f[_qi*2+1])){_anyCov=true;break;} }
+            if(_anyCov) continue;
+            const _fl=[]; for(let _qq=0;_qq<_f.length;_qq+=2) _fl.push(_f[_qq],_f[_qq+1]);
+            const _cm=[0]; let _tt=0;
+            for(let _qq=1;_qq<_fl.length/2;_qq++){ _tt+=Math.hypot(_fl[_qq*2]-_fl[(_qq-1)*2],_fl[_qq*2+1]-_fl[(_qq-1)*2+1]); _cm.push(_tt); }
+            const _rt={flat:_fl,cum:_cm,total:_tt,loop:false};
+            if(_rt.total>=P.TRAM_MIN_ROUTE_M){ _rt.orphan=true; routes.push(_rt); sumT+=_tt; }
+        }
+    }}catch(e){}
+    try{/*v160 DISABLED*/if(false){
+        const _wn=buildRailNet(tramFlats,{tol:P.NET_JOIN_TOL_M,minLen:P.TRAM_MIN_LINE_M});
+        const _wc=new Set();
+        for(const _r of routes){
+            const _fl=_r.flat;
+            for(let _i=0;_i<_fl.length;_i+=2){ _wc.add(Math.floor(_fl[_i]/30)+':'+Math.floor(_fl[_i+1]/30)); }
+        }
+        const _wcov=(x,z)=>{
+            const _cx=Math.floor(x/30),_cz=Math.floor(z/30);
+            for(let _a=-1;_a<=1;_a++)for(let _b=-1;_b<=1;_b++){ if(_wc.has((_cx+_a)+':'+(_cz+_b))) return true; }
+            return false;
+        };
+        const _wedgeCov=(e)=>{
+            const _n=e.pts.length;
+            const _ps=[e.pts[0],e.pts[_n>>1],e.pts[_n-1]];
+            for(const _p of _ps){ if(_wcov(_p[0],_p[1])) return true; }
+            return false;
+        };
+        const _wused=new Set();
+        const _wrev=new Map();
+        for(const _e of _wn.edges){ if(!_wrev.has(_e)){ const _rv=_wn.edges.find(_x=>_x.line===_e.line&&_x.dir===-_e.dir); _wrev.set(_e,_rv||null); if(_rv) _wrev.set(_rv,_e); } }
+        const _wadd=(rt,ln)=>{
+            rt.loop=true; rt.orphan=true; rt._wln=ln;
+            routes.push(rt);
+            for(let _i=0;_i<rt.flat.length;_i+=2){ _wc.add(Math.floor(rt.flat[_i]/30)+':'+Math.floor(rt.flat[_i+1]/30)); }
+        };
+        for(const _ln of _wn.lines){
+            const _f=tramFlats[_ln.li];
+            if(!_f||railLen(_f)<P.TRAM_MIN_ROUTE_M) continue;
+            for(const _e0 of _wn.edges.filter(_e=>_e.line===_ln)){
+                if(_wused.has(_e0)) continue;
+                if(_wedgeCov(_e0)){ continue; }/*v158 no-mark*/
+                if(_ln.fwd&&_ln.bwd){
+                    let _s0=false;
+                    for(const _r of routes){ if(_r._wln===_ln){ _s0=true; break; } }
+                    if(_s0) continue;
+                }
+                const _path=[_e0];
+                const _vis=new Set([_e0]);
+                _wused.add(_e0);
+                const _rv0=_wrev.get(_e0); if(_rv0) _wused.add(_rv0);
+                let _tot=_e0.L,_e=railNextEdge(_wn,_e0),_gd=0;
+                while(_e&&!_vis.has(_e)&&_tot<12000&&_gd++<400){
+                    if(_wedgeCov(_e)) break;
+                    _vis.add(_e); _wused.add(_e); _path.push(_e); _tot+=_e.L;
+                    const _rv1=_wrev.get(_e); if(_rv1) _wused.add(_rv1);
+                    _e=railNextEdge(_wn,_e);
+                }
+                let _rf=railRouteFromEdges(_path,false);
+                if(_rf.total<P.TRAM_MIN_ROUTE_M) continue;
+                const _nl=_rf.flat.length;
+                const _cl=Math.hypot(_rf.flat[0]-_rf.flat[_nl-2],_rf.flat[1]-_rf.flat[_nl-1])<40;
+                const _rt=railRouteFromEdges(_path,_cl);
+                _rt.closedLoop=_cl;
+                let _mir=true;
+                for(let _k=0;_k<_path.length;_k++){
+                    const _a=_path[_k],_bb=_path[_path.length-1-_k];
+                    if(!(_a.line===_bb.line&&_a.dir===-_bb.dir)){ _mir=false; break; }
+                }
+                _rt.mirrored=_mir;
+                _wadd(_rt,_ln);
+            }
+        }
+        const _unc=[];
+        const _hx=new Map();
+        const _hxk=(x,z)=>Math.floor(x/10)+':'+Math.floor(z/10);
+        for(const _r of routes){ const _fl=_r.flat; for(let _i=0;_i<_fl.length;_i+=2){ const _k=_hxk(_fl[_i],_fl[_i+1]); let _a=_hx.get(_k); if(!_a){_a=[];_hx.set(_k,_a);} _a.push([_fl[_i],_fl[_i+1]]); } }
+        const _xcov=(x,z)=>{
+            const _cx=Math.floor(x/10),_cz=Math.floor(z/10);
+            for(let _a=-3;_a<=3;_a++)for(let _b=-3;_b<=3;_b++){
+                const _arr=_hx.get((_cx+_a)+':'+(_cz+_b)); if(!_arr) continue;
+                for(const _p of _arr){ const _dx=_p[0]-x,_dz=_p[1]-z; if(_dx*_dx+_dz*_dz<900) return true; }
+            }
+            return false;
+        };
+        for(const _ln of _wn.lines){
+            const _f=tramFlats[_ln.li];
+            if(!_f||railLen(_f)<P.TRAM_MIN_ROUTE_M) continue;
+            const _N=_f.length>>1;
+            let _ok=true;
+            for(const _qi of [_N>>2,_N>>1,(3*_N)>>2]){ if(!_xcov(_f[_qi*2],_f[_qi*2+1])){ _ok=false; break; } }
+            if(!_ok) _unc.push(_ln);
+        }
+        const _done=new Set();
+        for(const _ln of _unc){
+            if(_done.has(_ln)) continue;
+            _done.add(_ln);
+            let _sv=false;/*v158 noskip-complementary*/
+            let _p2g=0;
+            while(_p2g++<8){
+            let _e0=null;
+            for(const _ce of _wn.edges){ if(_ce.line===_ln&&!_wused.has(_ce)){ _e0=_ce; break; } }
+            if(!_e0) break;
+            _wused.add(_e0);
+            const _rv0=_wrev.get(_e0); if(_rv0) _wused.add(_rv0);
+            const _path=[_e0];
+            const _vis=new Set([_e0]);
+            let _tot=_e0.L,_e=railNextEdge(_wn,_e0),_gd=0;
+            while(_e&&!_vis.has(_e)&&_e.line===_ln&&!_wused.has(_e)&&_tot<12000&&_gd++<400){
+                _vis.add(_e); _wused.add(_e); const _rv1=_wrev.get(_e); if(_rv1) _wused.add(_rv1); _path.push(_e); _tot+=_e.L;
+                _e=railNextEdge(_wn,_e);
+            }
+            let _rf=railRouteFromEdges(_path,false);
+            if(_rf.total<P.TRAM_MIN_ROUTE_M) continue;
+            const _nl=_rf.flat.length;
+            const _cl=Math.hypot(_rf.flat[0]-_rf.flat[_nl-2],_rf.flat[1]-_rf.flat[_nl-1])<40;
+            const _rt=railRouteFromEdges(_path,_cl);
+            _rt.closedLoop=_cl; _rt.single1=true;
+            _wadd(_rt,_ln);
+            }
+        }
+    }}catch(e){}
+    try{/*v160 orphan v2*/
+        const _on=buildRailNet(tramFlats,{tol:P.NET_JOIN_TOL_M,minLen:P.TRAM_MIN_LINE_M});
+        const _oc=new Set();
+        for(const _r of routes){ const _fl=_r.flat; for(let _i=0;_i<_fl.length;_i+=2){ _oc.add(Math.floor(_fl[_i]/30)+':'+Math.floor(_fl[_i+1]/30)); } }
+        const _ocov=(x,z)=>{ const _cx=Math.floor(x/30),_cz=Math.floor(z/30); for(let _a=-1;_a<=1;_a++)for(let _b=-1;_b<=1;_b++){ if(_oc.has((_cx+_a)+':'+(_cz+_b))) return true; } return false; };
+        const _oecov=(e)=>{ const _n=e.pts.length; const _ps=[e.pts[0],e.pts[_n>>1],e.pts[_n-1]]; for(const _p of _ps){ if(_ocov(_p[0],_p[1])) return true; } return false; };
+        const _oused=new Set();
+        const _orev=new Map();
+        for(const _e of _on.edges){ if(!_orev.has(_e)){ const _rv=_on.edges.find(_x=>_x.line===_e.line&&_x.dir===-_e.dir); _orev.set(_e,_rv||null); if(_rv) _orev.set(_rv,_e); } }
+        const _oadd=(rt,ln)=>{ rt.loop=true; rt.orphan=true; rt._wln=ln; routes.push(rt); for(let _i=0;_i<rt.flat.length;_i+=2){ _oc.add(Math.floor(rt.flat[_i]/30)+':'+Math.floor(rt.flat[_i+1]/30)); } };
+        const _omark=(e,rm)=>{ if(rm){ _oused.delete(e); const _rv=_orev.get(e); if(_rv) _oused.delete(_rv); } else { _oused.add(e); const _rv=_orev.get(e); if(_rv) _oused.add(_rv); } };
+        for(const _ln of _on.lines){
+            const _f=tramFlats[_ln.li];
+            if(!_f||railLen(_f)<P.TRAM_MIN_ROUTE_M) continue;
+            for(const _e0 of _on.edges.filter(_e=>_e.line===_ln)){
+                if(_oused.has(_e0)) continue;
+                if(_oecov(_e0)){ continue; }/*v160 no-mark*/
+                if(_ln.fwd&&_ln.bwd){ let _s0=false; for(const _r of routes){ if(_r._wln===_ln){ _s0=true; break; } } if(_s0) continue; }
+                const _path=[_e0];
+                const _vis=new Set([_e0]);
+                const _mk=[_e0]; const _rv0=_orev.get(_e0); if(_rv0) _mk.push(_rv0);
+                for(const _me of _mk) _omark(_me,false);
+                let _tot=_e0.L,_e=railNextEdge(_on,_e0),_gd=0,_trunc=false,_cap=false;
+                while(_e&&!_vis.has(_e)&&_tot<12000&&_gd++<400){
+                    if(_tot+_e.L>12000){ _cap=true; break; }
+                    if(_oecov(_e)){ _trunc=true; break; }
+                    _vis.add(_e); _path.push(_e); _tot+=_e.L;
+                    _omark(_e,false);
+                    _e=railNextEdge(_on,_e);
+                }
+                if(_trunc||_cap){ for(const _me of _mk) _omark(_me,true); for(const _pe of _path){ _omark(_pe,true); } continue; }
+                let _rf=railRouteFromEdges(_path,false);
+                if(_rf.total<P.TRAM_MIN_ROUTE_M) continue;
+                const _nl=_rf.flat.length;
+                const _cl=Math.hypot(_rf.flat[0]-_rf.flat[_nl-2],_rf.flat[1]-_rf.flat[_nl-1])<40;
+                const _rt=railRouteFromEdges(_path,_cl);
+                _rt.closedLoop=_cl;
+                let _mir=true;
+                for(let _k=0;_k<_path.length;_k++){ const _a=_path[_k],_bb=_path[_path.length-1-_k]; if(!(_a.line===_bb.line&&_a.dir===-_bb.dir)){ _mir=false; break; } }
+                _rt.mirrored=_mir;
+                _oadd(_rt,_ln);
+            }
+        }
+        const _unc=[];
+        const _hx=new Map();
+        const _hxk=(x,z)=>Math.floor(x/10)+':'+Math.floor(z/10);
+        for(const _r of routes){ const _fl=_r.flat; for(let _i=0;_i<_fl.length;_i+=2){ const _k=_hxk(_fl[_i],_fl[_i+1]); let _a=_hx.get(_k); if(!_a){_a=[];_hx.set(_k,_a);} _a.push([_fl[_i],_fl[_i+1]]); } }
+        const _xcov=(x,z)=>{
+            const _cx=Math.floor(x/10),_cz=Math.floor(z/10);
+            for(let _a=-3;_a<=3;_a++)for(let _b=-3;_b<=3;_b++){
+                const _arr=_hx.get((_cx+_a)+':'+(_cz+_b)); if(!_arr) continue;
+                for(const _p of _arr){ const _dx=_p[0]-x,_dz=_p[1]-z; if(_dx*_dx+_dz*_dz<900) return true; }
+            }
+            return false;
+        };
+        for(const _ln of _on.lines){
+            const _f=tramFlats[_ln.li];
+            if(!_f||railLen(_f)<P.TRAM_MIN_ROUTE_M) continue;
+            const _N=_f.length>>1;
+            let _ok=true;
+            for(const _qi of [_N>>2,_N>>1,(3*_N)>>2]){ if(!_xcov(_f[_qi*2],_f[_qi*2+1])){ _ok=false; break; } }
+            if(!_ok) _unc.push(_ln);
+        }
+        const _done=new Set();
+        for(const _ln of _unc){
+            if(_done.has(_ln)) continue;
+            _done.add(_ln);
+            let _p2g=0;
+            while(_p2g++<8){
+            let _e0=null;
+            for(const _ce of _on.edges){ if(_ce.line===_ln&&!_oused.has(_ce)){ _e0=_ce; break; } }
+            if(!_e0) break;
+            _oused.add(_e0);
+            const _rv0=_orev.get(_e0); if(_rv0) _oused.add(_rv0);
+            const _path=[_e0];
+            const _vis=new Set([_e0]);
+            let _tot=_e0.L,_e=railNextEdge(_on,_e0),_gd=0;
+            while(_e&&!_vis.has(_e)&&_e.line===_ln&&!_oused.has(_e)&&_tot<12000&&_gd++<400){
+                _vis.add(_e); _oused.add(_e); const _rv1=_orev.get(_e); if(_rv1) _oused.add(_rv1); _path.push(_e); _tot+=_e.L;
+                _e=railNextEdge(_on,_e);
+            }
+            let _rf=railRouteFromEdges(_path,false);
+            if(_rf.total<P.TRAM_MIN_ROUTE_M) continue;
+            const _nl=_rf.flat.length;
+            const _cl=Math.hypot(_rf.flat[0]-_rf.flat[_nl-2],_rf.flat[1]-_rf.flat[_nl-1])<40;
+            const _rt=railRouteFromEdges(_path,_cl);
+            _rt.closedLoop=_cl; _rt.single1=true;
+            _oadd(_rt,_ln);
+            }
+        }
+    }catch(e){}
+    let nTrams=0;
+    var _gptSum=0; try{ for(const _gr0 of tramRuns()){ _gptSum+=_gr0.legs[0].total+_gr0.legs[1].total; } }catch(e){}
+    for(const gr of tramRuns()){
+        const _rl=Math.min(gr.legs[0].total,gr.legs[1].total);
+        let n=Math.round(P.TRAM_TARGET_COUNT*_rl*2/Math.max(1,_gptSum));
+        n=Math.max(1,Math.min(P.TRAM_MAX_PER_ROUTE,n,Math.floor(_rl/P.TRAM_MIN_SPACING_M)));
+        let _loop=null; try{ _loop=tramLoopFor(gr,net); }catch(e){}
+        if(_loop&&_loop.total>1000){
+            for(let k=0;k<n;k++){ spots.push({route:_loop,s:(k+0.5)*_loop.total/n,dir:1,tramNum:gr.num,tramLegs:gr.legs,leg:0,tramDwellS:_loop.dwellS}); nTrams++; }
+        } else {
+        const _n1=Math.ceil(n/2), _n2=n-_n1;
+        for(let k=0;k<_n1;k++){ spots.push({route:gr.legs[0],s:(k+0.5)*gr.legs[0].total/_n1,dir:1,tramNum:gr.num,tramLegs:gr.legs,leg:0}); nTrams++; }
+        for(let k=0;k<_n2;k++){ spots.push({route:gr.legs[1],s:(k+0.5)*gr.legs[1].total/_n2,dir:1,tramNum:gr.num,tramLegs:gr.legs,leg:1}); nTrams++; }
+        }
+    }/*v173 physical loops with dwell, legs fallback*/
+    try{ window.__tramNet={lines:net.lines.length,edges:net.edges.length,nodes:net.nodes.length,cycles:cy.cycles.length,tails:cy.tails.length,routes:routes.length,trams:nTrams,
+         twinLines:net.lines.filter(l=>l.twin!=='none').length,cycleKm:+(cy.cycles.reduce((a,c)=>a+c.reduce((x,e)=>x+e.L,0),0)/1000).toFixed(1),routeKm:+(sumT/1000).toFixed(1)}; }catch(e){}
+}
+let __railNetCache=null;
+function railRouteNet(i){                      // маршрут поезда: идём по сети от линии i до замыкания круга или тупика (до 30 км)
+    if(!__railNetCache) __railNetCache=buildRailNet(RAIL_DATA.rail,{tol:RAIL_PARAMS.NET_JOIN_TOL_M,minLen:RAIL_PARAMS.TRAIN_MIN_LINE_M});
+    const net=__railNetCache;
+    const ln=net.lines.find(l=>l.li===i); if(!ln) return railRoute('rail',i);
+    let e0=net.edges.find(e=>e.line===ln&&e.dir===(ln.fwd?1:-1));
+    if(!e0) return railRoute('rail',i);
+    const cyc=railCycleThrough(net,e0,RAIL_PARAMS.TRAIN_MAX_LOOP_M);                                         // замкнутый маршрут через эту линию
+    if(cyc) return railRouteFromEdges(cyc,true);
+    const idx=new Map(), path=[]; let e=e0, tot=0;
+    while(e&&!idx.has(e)&&tot<30000){ idx.set(e,path.length); path.push(e); tot+=e.L; e=railNextEdge(net,e); }
+    return railRouteFromEdges(path,false);                                            // нет замкнутого пути: до тупика (разворот только там)
 }
 function createRailVehicles(){
     try{
@@ -4262,132 +5675,7 @@ function createRailVehicles(){
         let _ti=0, _li=0, _wi=0;
         const _tspots=[];
         try{
-            const _tlines=[];
-            RAIL_DATA.tram.forEach((f,li)=>{
-                const L=railLen(f);
-                if(L<80) return;
-                const pts=[];
-                for(let q=0;q<f.length;q+=2) pts.push([f[q],f[q+1]]);
-                _tlines.push({li,L,pts,used:false,chained:false});
-            });
-            for(let a=0;a<_tlines.length;a++){
-                if(_tlines[a].used) continue;
-                for(let b=a+1;b<_tlines.length;b++){
-                    if(_tlines[b].used) continue;
-                    const A=_tlines[a], B=_tlines[b];
-                    if(Math.abs(A.L-B.L)/Math.max(A.L,B.L)>0.4) continue;
-                    const sP=(A.pts.length<B.pts.length)?A.pts:B.pts;
-                    const lP=(A.pts.length<B.pts.length)?B.pts:A.pts;
-                    let ins=0;
-                    for(const p of sP){
-                        let m=1e9;
-                        for(let q=0;q<lP.length-1;q++){
-                            const ax=lP[q][0],az=lP[q][1],bx=lP[q+1][0],bz=lP[q+1][1];
-                            const dx=bx-ax,dz=bz-az,L2=dx*dx+dz*dz||1e-9;
-                            let t=((p[0]-ax)*dx+(p[1]-az)*dz)/L2; t=Math.max(0,Math.min(1,t));
-                            const dd=Math.hypot(p[0]-(ax+dx*t),p[1]-(az+dz*t));
-                            if(dd<m) m=dd;
-                        }
-                        if(m<2.5) ins++;
-                    }
-                    if(ins/sP.length>0.8) (A.L>=B.L?B:A).used=true;
-                }
-            }
-            const _active=_tlines.filter(l=>!l.used);
-            const _endP=(ln,w)=>w===0?ln.pts[0]:ln.pts[ln.pts.length-1];
-            const _endT=(ln,w)=>{
-                const p=ln.pts, n=p.length;
-                const a=w===0?p[1]:p[n-1], b=w===0?p[0]:p[n-2];
-                const dx=a[0]-b[0], dz=a[1]-b[1], L=Math.hypot(dx,dz)||1;
-                return [dx/L,dz/L];
-            };
-            const _chains=[];
-            for(const ln of _active){
-                if(ln.chained) continue;
-                ln.chained=true;
-                const ch={pts:ln.pts.slice(),loop:false};
-                let grow=true;
-                while(grow){
-                    grow=false;
-                    const tip=ch.pts[ch.pts.length-1];
-                    const qn=ch.pts.length;
-                    const pa=ch.pts[qn-1], pb=ch.pts[qn-2];
-                    let tx=pa[0]-pb[0], tz=pa[1]-pb[1];
-                    const tl=Math.hypot(tx,tz)||1; tx/=tl; tz/=tl;
-                    let best=null, bd=8;
-                    for(const c of _active){
-                        if(c.chained) continue;
-                        for(const w of [0,1]){
-                            const p2=_endP(c,w);
-                            const d=Math.hypot(p2[0]-tip[0],p2[1]-tip[1]);
-                            if(d>bd||d<0.01) continue;
-                            const ct=_endT(c,w);
-                            if(tx*ct[0]+tz*ct[1]<(d<3?Math.cos(1.4):Math.cos(0.9))) continue;
-                            bd=d; best={c,w};
-                        }
-                    }
-                    if(best){
-                        best.c.chained=true;
-                        const add=best.w===0?best.c.pts.slice():best.c.pts.slice().reverse();
-                        add.shift();
-                        ch.pts=ch.pts.concat(add);
-                        grow=true;
-                    }
-                }
-                const f0=ch.pts[0], l0=ch.pts[ch.pts.length-1];
-                if(Math.hypot(f0[0]-l0[0],f0[1]-l0[1])<15&&ch.pts.length>6) ch.loop=true;
-                _chains.push(ch);
-            }
-            const _mkRoute=(pts)=>{
-                const flat=[];
-                for(const p of pts){ flat.push(p[0],p[1]); }
-                const cum=[0]; let total=0;
-                for(let i2=1;i2<flat.length/2;i2++){ total+=Math.hypot(flat[i2*2]-flat[(i2-1)*2],flat[i2*2+1]-flat[(i2-1)*2+1]); cum.push(total); }
-                return {flat,cum,total};
-            };
-            for(const ch of _chains){
-                let route=_mkRoute(ch.pts);
-                if(route.total<200) continue;
-                route.loop=ch.loop;
-                let vote=0;
-                for(let k2=0;k2<5;k2++){
-                    const idx=Math.min(Math.floor((k2+0.5)*ch.pts.length/5),ch.pts.length-1);
-                    const p0=ch.pts[idx], p1=ch.pts[Math.min(idx+1,ch.pts.length-1)];
-                    let dx=p1[0]-p0[0], dz=p1[1]-p0[1];
-                    const L=Math.hypot(dx,dz);
-                    if(L<1) continue;
-                    dx/=L; dz/=L;
-                    let best2=null, bd2=1e9;
-                    try{
-                        for(const st of queryStreets(p0[0],p0[1],15)){
-                            if(st.cls!=='main'&&st.cls!=='service') continue;
-                            const bb=st.bbox;
-                            if(p0[0]<bb.minX||p0[0]>bb.maxX||p0[1]<bb.minZ||p0[1]>bb.maxZ) continue;
-                            const s2=closestS(st.path,p0[0],p0[1]);
-                            const sp=samplePath(st.path,s2,false);
-                            const d=Math.hypot(p0[0]-sp.x,p0[1]-sp.z);
-                            if(d<bd2){ bd2=d; best2={st,sp}; }
-                        }
-                    }catch(e){}
-                    if(!best2||bd2>15) continue;
-                    const st=best2.st;
-                    let rdx=best2.sp.tx, rdz=best2.sp.tz;
-                    if(Math.abs(rdx*dx+rdz*dz)<0.75) continue;
-                    if(rdx*dx+rdz*dz<0){ rdx=-rdx; rdz=-rdz; }
-                    const rx=p0[0]-best2.sp.x, rz=p0[1]-best2.sp.z;
-                    let D=[rdx,rdz];
-                    if((rdx*rz-rdz*rx)<=0) D=[-rdx,-rdz];
-                    if(st.oneWay&&(D[0]*best2.sp.tx+D[1]*best2.sp.tz)<0) D=[-D[0],-D[1]];
-                    vote+=((D[0]*dx+D[1]*dz)>0?1:-1);
-                }
-                if(vote<=-2){
-                    ch.pts.reverse();
-                    route=_mkRoute(ch.pts);
-                    route.loop=ch.loop;
-                }
-                const n=Math.max(1,Math.floor(route.total/400));
-                for(let k=0;k<n;k++) _tspots.push({route,s:(k+0.5)*route.total/n,dir:1});
-            }
+            buildTramSpots(_tspots); // P9: маршруты из графа сети
         }catch(e){}
         if(_tspots.length){
             const N=_tspots.length;
@@ -4402,17 +5690,33 @@ function createRailVehicles(){
             const _nWh=N*4+10*7*4;
             wheelIM=new THREE.InstancedMesh(_whG,_dark,_nWh);
             for(const im of [tramBodyIM,tramWinIM,tramMastIM,tramBarIM,tramRoofIM,tramEndIM,wheelIM]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(im); }
-            function initTramHQ(N){ try{ // v102: детальный трамвай
-                if(typeof MODELS!=='undefined'&&MODELS.tramHQ){
-                    const _tg=tramHQGeos();
-                    tramHQIM0=new THREE.InstancedMesh(_tg[0],tramHQMat(0),N);
-                    tramHQIM1=new THREE.InstancedMesh(_tg[1],tramHQMat(1),N);
-                    for(const im of [tramHQIM0,tramHQIM1]){ im.frustumCulled=false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.visible=false; scene.add(im); }
-                }
-            }catch(e){ try{ if(typeof console!=="undefined"&&console.warn) console.warn("[tramHQ]",(e&&e.message)||e); window.__tramHQErr=String((e&&e.message)||e); }catch(_){} } }/*v115*/
-            try{ initTramHQ(N); }catch(e){}_tspots.forEach((sp,i)=>{
-                railVehicles.push({kind:'tram',route:sp.route,s:sp.s,dir:sp.dir,speed:12,lat:0,dwell:0,spin:0,idx:i,wheelBase:i*4,wheelZ:3.5,units:[{off:0,x:0,z:0,y:0}],x:0,z:0,fx:0,fz:1});
+            __tramN=N; // P3: initTramHQ hoisted, see P3-2 (body moved to top level)
+            
+            try{ initTramHQ(N); }catch(e){}var __plateCnt={};
+_tspots.forEach((sp,i)=>{
+                if(sp.tramNum){ sp.plateI=(__plateCnt[sp.tramNum]=(__plateCnt[sp.tramNum]||0)+1)-1; }
+                railVehicles.push({kind:'tram',route:sp.route,s:sp.s,dir:sp.dir,speed:12,lat:0,dwell:0,spin:0,idx:i,wheelBase:i*4,wheelZ:3.5,units:[{off:0,x:0,z:0,y:0}],x:0,z:0,fx:0,fz:1,tramNum:sp.tramNum||null,tramLegs:sp.tramLegs||null,leg:sp.leg||0,tramDwellS:sp.tramDwellS||null,plateI:(sp.plateI===undefined?-1:sp.plateI),stopS:(sp.route&&sp.route.stopS)||null,stopI:0});
             });
+            try{ window.__hqPlateY=3.15; window.__hqPlateZ=5.95; window.__hqPlateZ0=-5.95; if(typeof tramHQGeos==='function'&&typeof THREE!=='undefined'&&THREE.Box3){ try{ const _tg=tramHQGeos(); const _bb=new THREE.Box3(); for(const _gg of _tg){ try{ const _pa=_gg.getAttribute('position'); let _x0=1e9,_x1=-1e9,_y1=-1e9,_z0=1e9,_z1=-1e9; for(let _vi=0;_vi<_pa.count;_vi++){ const _vx=_pa.getX(_vi),_vy=_pa.getY(_vi),_vz=_pa.getZ(_vi); if(_vx>0.7||_vx<-0.7){ if(_vy>_y1)_y1=_vy; } if(_vy<3.0){ if(_vz>_z1)_z1=_vz; if(_vz<_z0)_z0=_vz; } if(_vx>_x1)_x1=_vx; if(_vx<_x0)_x0=_vx; } if(_y1>-1e8&&_z1>-1e8&&_z0<1e8){ _bb.union(new THREE.Box3(new THREE.Vector3(_x0,0,_z0),new THREE.Vector3(_x1,_y1,_z1))); } else { _gg.computeBoundingBox(); _bb.union(_gg.boundingBox); } }catch(e){ try{ _gg.computeBoundingBox(); _bb.union(_gg.boundingBox); }catch(_){} } } if(isFinite(_bb.max.y)&&isFinite(_bb.max.z)&&isFinite(_bb.min.z)){ window.__hqPlateY=Math.round((_bb.max.y+0.3)*100)/100; window.__hqPlateZ=Math.round((_bb.max.z+0.3)*100)/100; window.__hqPlateZ0=Math.round((_bb.min.z-0.3)*100)/100; } }catch(e){} } }catch(e){}/*v173 HQ plate offsets from measured bbox*/
+            try{
+              window.__tramPlateIM=window.__tramPlateIM||{};
+              for(const _pn in __plateCnt){
+                const _c=__plateCnt[_pn];
+                const _cv=document.createElement('canvas'); _cv.width=256; _cv.height=128;
+                const _cc=_cv.getContext('2d');
+                _cc.fillStyle='#0b0e14'; _cc.fillRect(0,0,256,128);
+                _cc.strokeStyle='#ffd34d'; _cc.lineWidth=10; _cc.strokeRect(6,6,244,116);
+                _cc.font='bold 84px Arial'; _cc.textAlign='center'; _cc.textBaseline='middle';
+                _cc.shadowColor='#ffd34d'; _cc.shadowBlur=22; _cc.fillStyle='#fff3d0';
+                _cc.fillText(String(_pn),128,70);
+                const _tx=new THREE.CanvasTexture(_cv);
+                const _mt=new THREE.MeshBasicMaterial({map:_tx});
+                const _im=new THREE.InstancedMesh(new THREE.PlaneGeometry(1.5,0.75),_mt,_c*2);
+                _im.frustumCulled=false; _im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(_im);
+                window.__tramPlateIM[_pn]=_im;
+              }
+              for(const _vv of railVehicles){ if(_vv&&_vv.kind==='tram'&&_vv.tramNum&&window.__tramPlateIM[_vv.tramNum]){ _vv.plateIM=window.__tramPlateIM[_vv.tramNum]; } }
+            }catch(e){}/*v172 glowing route plates front+back*/
         }
         const _stX=-410, _stZ=1450;
         const _stCands=[];
@@ -4458,7 +5762,7 @@ function createRailVehicles(){
         for(const r of rl){
             if(r.L<300) continue;
             try{
-                const route=railRoute('rail',r.i);
+                const route=(function(){ try{ return railRouteNet(r.i); }catch(e){ return railRoute('rail',r.i); } })(); // P9
                 // v81: интервалы по реальным длинам моделей
                 const _cons=(r.group==='F')?['cf',...trainMix(),'cf']:TRAIN_CONSISTS[0]; // v82: товарные у морвокзала, скоростные у вокзала
                 let _acc=0;
@@ -4468,7 +5772,7 @@ function createRailVehicles(){
                     const _off=-(_acc+_len/2); _acc+=_len+0.6;
                     return {isLoco:(k===0||k===_cons.length-1),off:_off,x:0,z:0,y:0,yawOff:(k===_cons.length-1?Math.PI:0),model:mn,hl:_len/2,hw:_inf?_inf.wid/2:1.15};
                 });
-                const v={kind:'train',route,s:route.total*(rl.indexOf(r)%2?0.7:0.3),dir:(rl.indexOf(r)%2?-1:1),speed:(r.spd||16),lat:0,dwell:0,spin:0,holdT:0,units,x:0,z:0,fx:0,fz:1};
+                const v={kind:'train',route,s:route.total*(rl.indexOf(r)%2?0.7:0.3),dir:(route.loop?1:(rl.indexOf(r)%2?-1:1)),speed:(r.spd||16),lat:0,dwell:0,spin:0,holdT:0,units,x:0,z:0,fx:0,fz:1};
                 railVehicles.push(v);
                 for(const u of units){ if(u.isLoco) _locos.push({v,u}); else _wags.push({v,u}); }
             }catch(e){}
@@ -4519,19 +5823,24 @@ function placeRailVehicle(v){
             const offs=[[-0.675,hz],[0.675,hz],[-0.675,-hz],[0.675,-hz]];
             for(let k=0;k<4;k++){
                 const lx=offs[k][0], lz=offs[k][1];
-                setRailWheel(wheelIM,base+k,px+lx*cy+lz*sy,gy+0.1,pz-lx*sy+lz*cy,yaw,v.spin||0,_pitch,_roll);
+                var _tpoW2=railPartOff(yaw,_pitch,lx,0.1,lz);
+                setRailWheel(wheelIM,base+k,px+_tpoW2[0],gy+_tpoW2[1],pz+_tpoW2[2],yaw,v.spin||0,_pitch,_roll);
             }
         };
         if(isTram){
-            setRailPart(tramBodyIM,v.idx,px,gy+1.45,pz,yaw,_pitch,_roll);
-            setRailPart(tramWinIM,v.idx,px,gy+2.05,pz,yaw,_pitch,_roll);
-            setRailPart(tramRoofIM,v.idx,px,gy-0.565,pz,yaw,_pitch,_roll);
-            setRailPart(tramEndIM,v.idx*2,px+fx*5.45,gy+2.05,pz+fz*5.45,yaw,_pitch,_roll);
-            setRailPart(tramEndIM,v.idx*2+1,px-fx*5.45,gy+2.05,pz-fz*5.45,yaw,_pitch,_roll);
-            setRailPart(tramMastIM,v.idx,px,gy+3.95,pz,yaw,_pitch,_roll);
-            setRailPart(tramBarIM,v.idx,px,gy+5.05,pz,yaw,_pitch,_roll);
+            var _tpoB=railPartOff(yaw,_pitch,0,1.45,0),_tpoW=railPartOff(yaw,_pitch,0,2.05,0),_tpoR=railPartOff(yaw,_pitch,0,-0.565,0),_tpoF=railPartOff(yaw,_pitch,0,2.05,5.45),_tpoG=railPartOff(yaw,_pitch,0,2.05,-5.45);
+            setRailPart(tramBodyIM,v.idx,px+_tpoB[0],gy+_tpoB[1],pz+_tpoB[2],yaw,_pitch,_roll);
+            setRailPart(tramWinIM,v.idx,px+_tpoW[0],gy+_tpoW[1],pz+_tpoW[2],yaw,_pitch,_roll);
+            setRailPart(tramRoofIM,v.idx,px+_tpoR[0],gy+_tpoR[1],pz+_tpoR[2],yaw,_pitch,_roll);
+            setRailPart(tramEndIM,v.idx*2,px+_tpoF[0],gy+_tpoF[1],pz+_tpoF[2],yaw,_pitch,_roll);
+            setRailPart(tramEndIM,v.idx*2+1,px+_tpoG[0],gy+_tpoG[1],pz+_tpoG[2],yaw,_pitch,_roll);
+            try{ if(v.plateIM&&v.plateI>=0){ var _hqP=(typeof window.__tramHQOn!=='undefined'&&window.__tramHQOn); var _py=_hqP?(window.__hqPlateY||3.15):3.15, _pf=_hqP?(window.__hqPlateZ||5.95):5.75, _pb=_hqP?(window.__hqPlateZ0||-5.95):-5.75; var _tpoPF=railPartOff(yaw,_pitch,0,_py,_pf), _tpoPB=railPartOff(yaw,_pitch,0,_py,_pb); setRailPart(v.plateIM,v.plateI*2,px+_tpoPF[0],gy+_tpoPF[1],pz+_tpoPF[2],yaw,_pitch,_roll); setRailPart(v.plateIM,v.plateI*2+1,px+_tpoPB[0],gy+_tpoPB[1],pz+_tpoPB[2],yaw+Math.PI,_pitch,_roll); v.plateIM.instanceMatrix.needsUpdate=true; } }catch(e){}
+            var _tpoM=railPartOff(yaw,_pitch,0,3.95,0),_tpoBa=railPartOff(yaw,_pitch,0,5.05,0);
+            setRailPart(tramMastIM,v.idx,px+_tpoM[0],gy+_tpoM[1],pz+_tpoM[2],yaw,_pitch,_roll);
+            setRailPart(tramBarIM,v.idx,px+_tpoBa[0],gy+_tpoBa[1],pz+_tpoBa[2],yaw,_pitch,_roll);
             if(typeof tramHQIM0!=='undefined'&&tramHQIM0&&tramHQIM0.visible){ setRailPart(tramHQIM0,v.idx,px,gy,pz,yaw,_pitch,_roll); setRailPart(tramHQIM1,v.idx,px,gy,pz,yaw,_pitch,_roll); tramHQIM0.instanceMatrix.needsUpdate=true; tramHQIM1.instanceMatrix.needsUpdate=true; } // v102
-            putWh(v.wheelBase,u.wheelZ||3.5);
+            if(window.__tramHQOn){ if(!u.wheelsHidden){ u.wheelsHidden=true; for(let _wk=0;_wk<4;_wk++) setRailWheel(wheelIM,v.wheelBase+_wk,0,-100,0,0,0,0,0); } } // P3
+            else { u.wheelsHidden=false; putWh(v.wheelBase,u.wheelZ||3.5); }
         }else if(u.isLoco){
             setRailPart(locoIM,u.locoI,px,gy+2.1,pz,yaw,_pitch,_roll);
             setRailPart(locoCabIM,u.locoI,px+fx*2.2,gy+2.9,pz+fz*2.2,yaw,_pitch,_roll);
@@ -4604,13 +5913,24 @@ function applyTrainDetail(){
         if(typeof locoIM!=='undefined'&&locoIM){ locoIM.visible=!det; locoCabIM.visible=!det; }
         if(typeof wagonIM!=='undefined'&&wagonIM){ wagonIM.visible=!det; }
         for(const im of trainDetailIMs){ im.visible=!!det; }
-        if(typeof tramHQIM0!=='undefined'&&tramHQIM0){ tramHQIM0.visible=!!det; tramHQIM1.visible=!!det; } // v102
-        if(det&&typeof initTramHQ==='function'&&typeof tramHQIM0!=='undefined'&&!tramHQIM0){ try{ initTramHQ((typeof _tspots!=="undefined"&&_tspots&&_tspots.length)||2); }catch(e){} if(typeof tramHQIM0!=='undefined'&&tramHQIM0){ tramHQIM0.visible=true; tramHQIM1.visible=true; } }/*v115*/
+                if(det&&!tramHQIM0){ try{ initTramHQ(__tramN); }catch(e){} } // P3: ленивое создание (данные моделей уже загружены)
+        const _hqOn=!!(det&&tramHQIM0);
+        if(tramHQIM0){ tramHQIM0.visible=_hqOn; tramHQIM1.visible=_hqOn; } // v102
+        window.__tramHQOn=_hqOn;
+        if(typeof tramBodyIM!=='undefined'&&tramBodyIM){ const _sv=!_hqOn; tramBodyIM.visible=_sv; tramWinIM.visible=_sv; tramRoofIM.visible=_sv; tramEndIM.visible=_sv; tramMastIM.visible=_sv; tramBarIM.visible=_sv; } // P3: мачта/штанга упрощённой модели тоже прячем
+
         if(typeof tramBodyIM!=='undefined'&&tramBodyIM){ const _sv=!det; tramBodyIM.visible=_sv; tramWinIM.visible=_sv; tramRoofIM.visible=_sv; tramEndIM.visible=_sv; }
     }catch(e){}
 }
-function updateRailVehicles(dt){
+const RAIL_FAR2=500*500;
+/*A4 far wagons update every 6th frame, dt accumulated*/
+function updateRailVehicles(dt0){
+    const _px0=playerCar.position.x,_pz0=playerCar.position.z; let _ri=0;
     for(const v of railVehicles){
+        try{ if(v&&v.kind==='tram'){ if(!v.route||!(v.route.total>0)||typeof v.s!=='number'||!(v.s>=0)){ if(v.route&&v.route.total>0){ v.s=0; v.stopI=0; } else { continue; } } } }catch(e){}
+        let dt=dt0; _ri++;
+        { const _dx=v.x-_px0,_dz=v.z-_pz0;
+          if(_dx*_dx+_dz*_dz>RAIL_FAR2){ v._acc=(v._acc||0)+dt0; if(((frameNo+_ri)%6)!==0) continue; dt=Math.min(v._acc,1.0); v._acc=0; } else v._acc=0; }
         if(v.kind==='train'&&!v.dwell){
             const _px=v.x+v.fx*40, _pz=v.z+v.fz*40;
             let _hold=false;
@@ -4627,14 +5947,16 @@ function updateRailVehicles(dt){
             if(_hold){ v.holdT=(v.holdT||0)+dt; if(v.holdT<10){ placeRailVehicle(v); continue; } }
             v.holdT=0;
         }
-        if(v.route.loop){ v.s=(v.s+v.speed*dt)%v.route.total; }
+        if(v.route.loop){ if(v.dwell>0){ v.dwell-=dt; } else { var _ps=v.s; v.s=(v.s+v.speed*dt)%v.route.total; if(v.tramDwellS&&v.tramDwellS.length){ if(v.s<_ps){ v.dwell=8; v.stopI=0; } else { for(const _ds of v.tramDwellS){ if(_ps<_ds&&v.s>=_ds){ v.s=_ds; v.dwell=8; break; } } } } } }
         else if(v.dwell>0){ v.dwell-=dt; }
         else{
             v.s+=v.speed*v.dir*dt; v.spin=((v.spin||0)+v.speed*dt/0.4);
             const minS=(v.kind==='train')?52:0, maxS=v.route.total-((v.kind==='train')?52:0);
-            if(v.s>=maxS){ v.s=maxS; v.dir=-1; v.dwell=(v.kind==='train')?8:0; }
+            if(v.tramNum&&v.tramLegs&&v.s>=maxS){ v.s=0; v.leg=1-(v.leg||0); try{ v.route=v.tramLegs[v.leg]; }catch(e){} v.dwell=8; v.stopS=(v.route&&v.route.stopS)||null; v.stopI=0; }
+            else if(v.s>=maxS){ v.s=maxS; v.dir=-1; v.dwell=(v.kind==='train')?8:0; }
             else if(v.s<=minS){ v.s=minS; v.dir=1; v.dwell=(v.kind==='train')?8:0; }
         }
+        try{ if(v.tramNum&&v.stopS&&v.stopI<v.stopS.length){ if(v.stopInit===undefined){ v.stopInit=1; while(v.stopI<v.stopS.length&&v.stopS[v.stopI]<v.s){ v.stopI++; } } while(v.stopI<v.stopS.length&&v.s>=v.stopS[v.stopI]){ v.dwell=Math.max(v.dwell||0,3); v.stopI++; } } }catch(e){}
         placeRailVehicle(v);
     }
 }
@@ -4817,7 +6139,7 @@ function laneBlockedAhead(x,z,fx,fz,self){
         for(const car of trafficCars){ if(car===self) continue; if(laneHit(car.position.x,car.position.z,car.position.y,2.4)) return true; }
         if(typeof policeCars!=='undefined') for(const pc2 of policeCars){ const c2=pc2.car||pc2; if(c2===self) continue; if(laneHit(c2.position.x,c2.position.z,c2.position.y,2.4)) return true; }
         if(typeof railVehicles!=='undefined') for(const rv of railVehicles){ const _us=rv.units; for(let _ui=0;_ui<_us.length;_ui++){ const u=_us[_ui]; if(laneHit(u.x,u.z,u.y,2.0)) return true; if(_ui+1<_us.length){ const w=_us[_ui+1]; if(laneHit((u.x+w.x)/2,(u.z+w.z)/2,(u.y+w.y)/2,2.6)) return true; } } }
-        if(typeof playerCar!=='undefined'&&playerCar&&playerCar!==self){ if(laneHit(playerCar.position.x,playerCar.position.z,playerCar.position.y,2.4)) return true; }
+        if(typeof pedKillMode==='function'&&pedKillMode()){} else if(typeof playerCar!=='undefined'&&playerCar&&playerCar!==self){ if(laneHit(playerCar.position.x,playerCar.position.z,playerCar.position.y,2.4)) return true; }/*v177*/
     }catch(e){}
     return false;
 }
@@ -4846,7 +6168,7 @@ function moverShoulderPark(r,recs,ckey,now){
                 _pkM.compose(_pkP,_pkQ,_pkS);
                 r.bodyIM.setMatrixAt(r.iid,_pkM); r.darkIM.setMatrixAt(r.iid,_pkM);
                 r.bodyIM.instanceMatrix.needsUpdate=true; r.darkIM.instanceMatrix.needsUpdate=true;
-                if(parkArr) parkArr.push({x:_nx,z:_nz,x0:_nx,z0:_nz,y:_py,facing:heading,pitch:0,bodyIM:r.bodyIM,darkIM:r.darkIM,iid:r.iid,ck:ckey,detail:!!r.detail,convT:now});
+                if(parkArr) parkArr.push({x:_nx,z:_nz,x0:_nx,z0:_nz,y:_py,facing:heading,pitch:0,bodyIM:r.bodyIM,darkIM:r.darkIM,iid:r.iid,ck:ckey,detail:!!r.detail,model:r.model,convT:now});
                 const ix=recs.indexOf(r); if(ix>=0) recs.splice(ix,1);
                 return true;
             }
@@ -4881,7 +6203,7 @@ function parkPullOut(c,now){
         let marr=moversByChunk.get(c.ck);
         if(!marr){ marr=[]; moversByChunk.set(c.ck,marr); }
         const y=computeDrivingY(lx,lz,c.facing);
-        const r2={street:pr.street,s:pr.s,dir,speed:8,bodyIM:c.bodyIM,darkIM:c.darkIM,iid:c.iid,ox:c.x-lx,oz:c.z-lz,x:lx,z:lz,y,ck:c.ck,detail:!!c.detail,convT:now,waitT:0};
+        const r2={street:pr.street,s:pr.s,dir,speed:8,bodyIM:c.bodyIM,darkIM:c.darkIM,iid:c.iid,ox:c.x-lx,oz:c.z-lz,x:lx,z:lz,y,ck:c.ck,detail:!!c.detail,model:c.model,convT:now,waitT:0};
         marr.push(r2);
         moverPose(r2,0);
         c.bodyIM.setMatrixAt(c.iid,_pkM); c.darkIM.setMatrixAt(c.iid,_pkM);
@@ -4915,7 +6237,7 @@ function pullOutTick(now){
             if(!arr||!arr.length) continue;
             if(Math.random()>0.3) continue;
             let best=null,bestAge=-1;
-            for(const c of arr){ const age=(c.convT!==undefined)?(now-c.convT):1e9; if(age>45&&age>bestAge){ bestAge=age; best=c; } }
+            for(const c of arr){ const age=(c.convT!==undefined)?(now-c.convT):1e9; if(c.taken||c.left) continue;/*v185*/ if(age>45&&age>bestAge){ bestAge=age; best=c; }/*v181*/ }
             if(!best) continue;
             if(!roadEmptyNear(best.x,best.z,30)) continue;
             parkPullOut(best,now);
@@ -4933,7 +6255,7 @@ function updateChunkMovers(dt){
         const ckey=entry[0], recs=entry[1];
         const parkArr=parkedByChunk.get(ckey);
         for(let ri=recs.length-1;ri>=0;ri--){
-            const r=recs[ri];
+            const r=recs[ri]; if(r.taken) continue;/*v181*/
             if(r.street.oneWay&&r.dir<0&&!r.uturn) r.dir=1;
             const _dxp=r.x-ppx, _dzp=r.z-ppz, _far=(_dxp*_dxp+_dzp*_dzp)>MOVER_NEAR2; // P3
             // v84: тяжелые решения — каждый второй кадр (30Гц незаметно), движение — каждый кадр
@@ -4963,7 +6285,7 @@ function updateChunkMovers(dt){
                     if(!circleHitsBuilding({x:_q.x+(-_q.tz)*_m,z:_q.z+_q.tx*_m},BODY_RADIUS)){ _li=_cand; break; }
                 }
                 r.prevStIdx=r.street._idx;
-                if(_li){ r.street=_li.st; r.dir=_li.dir; r.s=_li.s; r.uturn=0; }
+                if(_li){ r.turn=(_li.st!==r.street&&r.hd!==undefined)?turnArcMake(r.x,r.z,r.hd,_li.st,_li.dir,_li.s):null; r.street=_li.st; r.dir=_li.dir; r.s=_li.s; r.uturn=0; } // P10
                 else{
                     const _sp=samplePath(r.street.path,Math.max(0,Math.min(r.street.path.total,r.s)),false);
                     const _ad=adoptBridge(r.street,r.s,r.dir,r.x,r.z,Math.atan2(_sp.tx*r.dir,_sp.tz*r.dir));
@@ -4978,12 +6300,12 @@ function updateChunkMovers(dt){
             if(q<49&&q>1e-6&&Math.abs(playerCar.position.y-r.y)<2.5){
                 const _mp=samplePath(r.street.path,r.s,false);
                 const _mhd=Math.atan2(_mp.tx*r.dir,_mp.tz*r.dir);
-                if(orientedHit(ppx,ppz,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),r.x,r.z,Math.sin(_mhd),Math.cos(_mhd),1.48,0.84,1.5,0.85,0.12)){
+                if(orientedHit(ppx,ppz,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),r.x,r.z,Math.sin(_mhd),Math.cos(_mhd),(typeof pedKillMode==='function'&&pedKillMode()?0.35:1.48),(typeof pedKillMode==='function'&&pedKillMode()?0.3:0.84),1.5,0.85,0.12)){/*v182*/
                 const dd=Math.sqrt(q), push=(rr-dd)*0.9;
                 r.ox=Math.max(-8,Math.min(8,(r.ox||0)+dx/dd*push));
                 r.oz=Math.max(-8,Math.min(8,(r.oz||0)+dz/dd*push));
                 shovePlayer(ppx-dx/dd*rr,ppz-dz/dd*rr);
-                if(lowSpeed()){ playerSpeed*=0.9; } else { playerSpeed*=0.5; if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); audioCrash('car'); } }
+                if(typeof pedKillMode==='function'&&pedKillMode()){ if(typeof trafficKill==='function') trafficKill(); } else if(lowSpeed()){ playerSpeed*=0.9; }/*v177*/ else { playerSpeed*=0.5; if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); audioCrash('car'); } }
                 moverPose(r,0);
                 }
             }
@@ -4998,7 +6320,7 @@ function updateChunkMovers(dt){
                 _pkM.compose(_pkP,_pkQ,_pkS);
                 r.bodyIM.setMatrixAt(r.iid,_pkM); r.darkIM.setMatrixAt(r.iid,_pkM);
                 r.bodyIM.instanceMatrix.needsUpdate=true; r.darkIM.instanceMatrix.needsUpdate=true;
-                if(parkArr) parkArr.push({x:r.x,z:r.z,x0:r.x,z0:r.z,y:r.y,facing:heading,pitch,bodyIM:r.bodyIM,darkIM:r.darkIM,iid:r.iid,ck:ckey,detail:!!r.detail,convT:performance.now()/1000});
+                if(parkArr) parkArr.push({x:r.x,z:r.z,x0:r.x,z0:r.z,y:r.y,facing:heading,pitch,bodyIM:r.bodyIM,darkIM:r.darkIM,iid:r.iid,ck:ckey,detail:!!r.detail,model:r.model,convT:performance.now()/1000});
                 recs.splice(ri,1);
                 continue;
             }
@@ -5087,6 +6409,7 @@ function loadChunkParked(cx,cz,chunkKey){
             const px=p.x+(-p.tz)*side*(halfW+1.7), pz=p.z+p.tx*side*(halfW+1.7);
             if(circleHitsBuilding({x:px,z:pz},2.2)) continue;
             if(signNear(px,pz,1.6)) continue;
+            if(stopBlockedAt(px,pz,2.2)) continue;/*v157*/
             if(archFloorAt(px,pz)!==null) continue;
             const onRoadCand=roadClearance(px,pz)<0.6;
             if(!onRoadCand){
@@ -5158,7 +6481,7 @@ function loadChunkParked(cx,cz,chunkKey){
     bodyIM.instanceMatrix.needsUpdate=true; darkIM.instanceMatrix.needsUpdate=true;
     if(bodyIM.instanceColor) bodyIM.instanceColor.needsUpdate=true;
     group.add(bodyIM); group.add(darkIM);
-    parkedByChunk.set(chunkKey,parkSpots.map((s,i)=>({x:s.x,z:s.z,x0:s.x,z0:s.z,y:s.y,facing:s.facing,pitch:s.pitch||0,bodyIM,darkIM,iid:i,ck:chunkKey,detail:false,convT:performance.now()/1000})));
+    parkedByChunk.set(chunkKey,parkSpots.map((s,i)=>({x:s.x,z:s.z,x0:s.x,z0:s.z,y:s.y,facing:s.facing,pitch:s.pitch||0,bodyIM,darkIM,iid:i,ck:chunkKey,detail:false,model:detSub[detIdx(i)],convT:performance.now()/1000})));
     } else {
       const byM=new Map();
       parkSpots.forEach((sp,idx)=>{ const mi=detIdx(idx); if(!byM.has(mi)) byM.set(mi,[]); byM.get(mi).push({sp,idx}); });
@@ -5176,13 +6499,13 @@ function loadChunkParked(cx,cz,chunkKey){
           pIM.setMatrixAt(k,base);
           pIM.setColorAt(k,new THREE.Color(PARKED_COLORS[(((e.idx*7+cx*3+cz)%ncol)+ncol)%ncol]));
           dIM.setMatrixAt(k,base);
-          sp._bim=pIM; sp._dim=dIM; sp._iid=k;
+          sp._bim=pIM; sp._dim=dIM; sp._iid=k; sp._mod=detSub[mi];
         });
         pIM.instanceMatrix.needsUpdate=true; dIM.instanceMatrix.needsUpdate=true;
         if(pIM.instanceColor) pIM.instanceColor.needsUpdate=true;
         group.add(pIM); group.add(dIM);
       }
-      parkedByChunk.set(chunkKey,parkSpots.map((s)=>({x:s.x,z:s.z,x0:s.x,z0:s.z,y:s.y,facing:s.facing,pitch:s.pitch||0,bodyIM:s._bim,darkIM:s._dim,iid:s._iid,ck:chunkKey,detail:true,convT:performance.now()/1000})));
+      parkedByChunk.set(chunkKey,parkSpots.map((s)=>({x:s.x,z:s.z,x0:s.x,z0:s.z,y:s.y,facing:s.facing,pitch:s.pitch||0,bodyIM:s._bim,darkIM:s._dim,iid:s._iid,ck:chunkKey,detail:true,model:s._mod,convT:performance.now()/1000})));
     }
     // v49: едущие — только новые детальные модельки (как припаркованные)
     const mvCands=spots.filter((c,i)=>(i%2===1||c.onRoad)&&c.street.path.total>=25); // v27: всё с дороги — едет
@@ -5213,7 +6536,7 @@ function loadChunkParked(cx,cz,chunkKey){
             const mDarkIM=new THREE.InstancedMesh(carDarkGeo,carDarkMat,mvCands.length);
             mBodyIM.frustumCulled=false; mDarkIM.frustumCulled=false;
             mvCands.forEach((c,idx)=>{
-                const r={street:c.street,s:c.s,dir:c.dir,speed:7+Math.random()*3,bodyIM:mBodyIM,darkIM:mDarkIM,iid:idx,x:c.x,z:c.z,y:c.y,ck:chunkKey,ox:0,oz:0,detail:false};
+                const r={street:c.street,s:c.s,dir:c.dir,speed:7+Math.random()*3,bodyIM:mBodyIM,darkIM:mDarkIM,iid:idx,x:c.x,z:c.z,y:c.y,ck:chunkKey,ox:0,oz:0,detail:false,model:(detSub.length?detSub[(Math.abs((idx*2654435761)|0)+detOff)%detSub.length]:undefined)};
                 recs.push(r);
                 moverPose(r,0);
                 mBodyIM.setMatrixAt(idx,_pkM); mDarkIM.setMatrixAt(idx,_pkM);
@@ -5260,7 +6583,7 @@ function nudgeParked(hit){
             let marr=moversByChunk.get(c.ck);
             if(!marr){ marr=[]; moversByChunk.set(c.ck,marr); }
             const y=computeDrivingY(nx,nz,c.facing);
-            marr.push({street:pr.street,s:pr.s,dir,speed:8,bodyIM:c.bodyIM,darkIM:c.darkIM,iid:c.iid,ox:nx-lx,oz:nz-lz,x:nx,z:nz,y,ck:c.ck,detail:!!c.detail,convT:performance.now()/1000});
+            marr.push({street:pr.street,s:pr.s,dir,speed:8,bodyIM:c.bodyIM,darkIM:c.darkIM,iid:c.iid,ox:nx-lx,oz:nz-lz,x:nx,z:nz,y,ck:c.ck,detail:!!c.detail,model:c.model,convT:performance.now()/1000});
             const r2=marr[marr.length-1];
             moverPose(r2,0);
             c.bodyIM.setMatrixAt(c.iid,_pkM); c.darkIM.setMatrixAt(c.iid,_pkM);
@@ -5396,8 +6719,8 @@ function renderSplashLangs(){
         const b=document.createElement('button');
         b.style.cssText='margin:0 0 4px 0;padding:3px 5px;border-radius:8px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;min-height:24px;border:2px solid '+(SAVE.settings.lang===code?'#ffd34d':'#5a4f8f')+';background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;';
         try{
-            const im=document.createElement('img');
-            im.src=flagTex(code).image.toDataURL();
+            /*A2 splash flags: canvas copy, no toDataURL GPU readback*/
+            const im=document.createElement('canvas'); im.width=30; im.height=20; im.getContext('2d').drawImage(flagTex(code).image,0,0);
             im.style.cssText='width:24px;height:16px;border-radius:2px;display:block;';
             b.appendChild(im);
         }catch(e){}
@@ -5417,8 +6740,8 @@ function renderLangs(){
         const b=document.createElement('button');
         b.style.cssText='margin:0 4px 4px 0;padding:3px 5px;border-radius:8px;border:2px solid '+(SAVE.settings.lang===code?'#ffd34d':'#5a4f8f')+';background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:4px;';
         try{
-            const im=document.createElement('img');
-            im.src=flagTex(code).image.toDataURL();
+            /*A2 settings flags: canvas copy, no toDataURL GPU readback*/
+            const im=document.createElement('canvas'); im.width=30; im.height=20; im.getContext('2d').drawImage(flagTex(code).image,0,0);
             im.style.cssText='width:26px;height:17px;border-radius:2px;display:block;';
             b.appendChild(im);
         }catch(e){}
@@ -5724,7 +7047,7 @@ function processChunkJobs(budgetMs){
 function unloadChunk(cx,cz){
     const key = chunkKeyOf(cx,cz);
     const group = loadedChunks.get(key);
-    if(!group) return;
+    if(!group) return; try{ var _pa0=parkedByChunk.get(key); if(_pa0){ for(var _qi=0;_qi<_pa0.length;_qi++){ if(_pa0[_qi].taken) return; } } var _ma0=moversByChunk.get(key); if(_ma0){ for(var _qj=0;_qj<_ma0.length;_qj++){ if(_ma0[_qj].taken) return; } } }catch(e){}/*v185*/
 
     scene.remove(group);
     group.traverse(obj=>{
@@ -5976,6 +7299,7 @@ function applyDistrictSpawn(){
             if(circleHitsBuilding({x:p.x,z:p.z},PLAYER_RADIUS+0.6)) continue;
             if(onRails(p.x,p.z,2.5)) continue;
             playerCar.position.set(p.x,getRoadY(p.x,p.z),p.z);
+            try{ if(typeof pedSidewalkAdjust==='function') pedSidewalkAdjust(); }catch(e){}/*v178*/
             playerCar.rotation.y=Math.atan2(p.tx,p.tz); try{showToast(distDisplay(dn)+' @'+Math.round(playerCar.position.x)+','+Math.round(playerCar.position.z),'good');}catch(e){}
             break;
         }
@@ -6094,6 +7418,38 @@ function trafficNudgeFree(car,rmax){
     }
     return false;
 }
+/* P10: при переходе на другую улицу (поворот на перекрёстке) курс раньше сразу брался по касательной новой улицы: скачок до 90°,
+   а позиция «подтягивалась» к новой полосе боком. Теперь на переходе строится дуга: старт — текущая позиция и курс машины,
+   конец — точка на полосе новой улицы на 3.5–9 м дальше, управляющая точка — пересечение касательных. Положение на дуге
+   определяется пройденным путём s по новой улице, поэтому остановки и уступы не ломают её. Повороты < 17° и развороты > 150° — без дуги.
+   Кроме того, курс везде ограничен по угловой скорости (излом полилинии улицы, неудавшаяся дуга) — тоже без скачков. */
+const _ta={x:0,z:0,h:0};
+function turnArcMake(x0,z0,h0,st,dir,s0){
+    try{
+        const path=st.path;
+        const _pe0=samplePath(path,Math.max(0,Math.min(path.total,s0)),false);
+        let _dh0=Math.atan2(_pe0.tx*dir,_pe0.tz*dir)-h0; while(_dh0>Math.PI)_dh0-=Math.PI*2; while(_dh0<-Math.PI)_dh0+=Math.PI*2;
+        const _ahead=(_dh0<0)?Math.max(2.0,Math.max(3.5,Math.min(9,path.total*0.45))*0.55):Math.max(3.5,Math.min(9,path.total*0.45));
+        const sQ=Math.max(0,Math.min(path.total,s0+dir*_ahead));
+        const K=Math.abs(sQ-s0); if(K<2.0) return null;
+        const q=samplePath(path,sQ,false), m=laneOffsetMagnitude(st)*dir;
+        const qx=q.x+(-q.tz)*m, qz=q.z+q.tx*m, h1=Math.atan2(q.tx*dir,q.tz*dir);
+        let dh=h1-h0; while(dh>Math.PI) dh-=Math.PI*2; while(dh<-Math.PI) dh+=Math.PI*2;
+        if(Math.abs(dh)<0.3||Math.abs(dh)>2.6) return null;
+        const d0x=Math.sin(h0), d0z=Math.cos(h0), d1x=Math.sin(h1), d1z=Math.cos(h1);
+        const wx=qx-x0, wz=qz-z0, det=d0x*d1z-d1x*d0z;
+        if(Math.abs(det)<0.15) return null;
+        const a=(wx*d1z-d1x*wz)/det, b=(d0x*wz-wx*d0z)/det;
+        if(a<0.4||b<0.4||a>40||b>40) return null;
+        return {st:st,dir:dir,s0:s0,K:K,x0:x0,z0:z0,cx:x0+d0x*a,cz:z0+d0z*a,x1:qx,z1:qz};
+    }catch(e){ return null; }
+}
+function turnArcPose(T,t,o){
+    const u=1-t;
+    o.x=u*u*T.x0+2*u*t*T.cx+t*t*T.x1; o.z=u*u*T.z0+2*u*t*T.cz+t*t*T.z1;
+    const dx=2*u*(T.cx-T.x0)+2*t*(T.x1-T.cx), dz=2*u*(T.cz-T.z0)+2*t*(T.z1-T.cz);
+    o.h=Math.atan2(dx,dz);
+}
 function updateTrafficCar(car,dt){
     let street = car.userData.street, path=street.path;
     let dir = car.userData.direction;
@@ -6115,6 +7471,7 @@ function updateTrafficCar(car,dt){
             car.userData.prevStIdx2=car.userData.prevStIdx;
             car.userData.prevStIdx=street._idx;
             if(li){
+                car.userData.turn=(li.st!==street)?turnArcMake(car.position.x,car.position.z,car.rotation.y,li.st,li.dir,li.s):null; // P10
                 car.userData.street=li.st;
                 car.userData.direction=li.dir;
                 car.userData.s=li.s;
@@ -6136,7 +7493,10 @@ function updateTrafficCar(car,dt){
     const p = samplePath(path, car.userData.s, false);
     const rx=-p.tz, rz=p.tx;
     const mag = laneOffsetMagnitude(street)*dir;
-    const targetX=p.x+rx*mag, targetZ=p.z+rz*mag;
+    let targetX=p.x+rx*mag, targetZ=p.z+rz*mag, _turnH=null;
+    { const T=car.userData.turn; // P10
+      if(T){ if(T.st!==street){ car.userData.turn=null; }
+        else{ const tau=((car.userData.s-T.s0)*T.dir)/T.K; if(tau>=1||tau<0){ car.userData.turn=null; } else { turnArcPose(T,tau,_ta); targetX=_ta.x; targetZ=_ta.z; _turnH=_ta.h; } } } }
 
     // v30: s не убегает от позиции — иначе телепорты/невидимки на стыках
     const tdx=targetX-car.position.x, tdz=targetZ-car.position.z;
@@ -6167,7 +7527,12 @@ function updateTrafficCar(car,dt){
       if(typeof policeCars!=='undefined') for(const _pp of policeCars){ const _cc2=_pp.car||_pp; if(_cc2===car) continue; _sr(_cc2.position.x,_cc2.position.z,_cc2.position.y,3.0); }
       if(_ox||_oz){ car.position.x+=_ox; car.position.z+=_oz; }
     }
-    car.rotation.y = Math.atan2(p.tx*dir, p.tz*dir);
+    { // P10: курс — по дуге поворота; иначе (излом полилинии улицы, неудавшаяся дуга) — с ограничением угловой скорости
+      const want=(_turnH!==null)?_turnH:Math.atan2(p.tx*dir, p.tz*dir);
+      let dh=want-car.rotation.y; while(dh>Math.PI) dh-=Math.PI*2; while(dh<-Math.PI) dh+=Math.PI*2;
+      const lim=Math.max(1.4,(car.userData.speed||8)*0.35)*dt;                 // рад за шаг; ~3.5 рад/с на 10 м/с
+      if(_turnH!==null||Math.abs(dh)>2.6||Math.abs(dh)<=lim) car.rotation.y=want; else car.rotation.y+=Math.sign(dh)*lim;
+    }
     if(car.userData.lastS===undefined){car.userData.lastS=car.userData.s;car.userData.lastX=car.position.x;car.userData.lastZ=car.position.z;car.userData.stuckT=0;}
     {const _pm=Math.hypot(car.position.x-car.userData.lastX,car.position.z-car.userData.lastZ);if(Math.abs(car.userData.s-car.userData.lastS)>6||_pm>6){car.userData.lastS=car.userData.s;car.userData.lastX=car.position.x;car.userData.lastZ=car.position.z;car.userData.stuckT=0;car.userData.esc=0;if(_pm>6)car.userData.escTotal=0;}
     else{car.userData.stuckT=(car.userData.stuckT||0)+dt;
@@ -6253,7 +7618,7 @@ function updateTraffic(dt){
     }
     let recycled=0;
     for(let i=0;i<trafficCars.length;i++){
-        const car=trafficCars[i], u=car.userData;
+        const car=trafficCars[i], u=car.userData; if(u.taken) continue;/*v181*/
         let dx=car.position.x-px, dz=car.position.z-pz, d2=dx*dx+dz*dz;
         if(doRecycle&&d2>TRAFFIC_RECYCLE2&&nearCnt<TRAFFIC_NEAR_TARGET&&recycled<2){
             if(trafficRespawnRing(car)){ recycled++; nearCnt++; dx=car.position.x-px; dz=car.position.z-pz; d2=dx*dx+dz*dz; }
@@ -6312,11 +7677,11 @@ function createPoliceCar(x, z, heading){
     const lightBar = new THREE.Group();
     lightBar.scale.setScalar(0.671);
     const lightBase = new THREE.Mesh(new THREE.BoxGeometry(1.8,.18,.45), new THREE.MeshLambertMaterial({ color:0x202020 }));
-    lightBase.position.y=2.1; lightBar.add(lightBase);
+    lightBase.position.y=1.5; lightBar.add(lightBase);/*v159*/
     const redLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0xff0000 }));
-    redLight.position.set(-.48,2.3,0); lightBar.add(redLight);
+    redLight.position.set(-.48,1.72,0); lightBar.add(redLight);/*v159*/
     const blueLight = new THREE.Mesh(new THREE.BoxGeometry(.75,.25,.4), new THREE.MeshBasicMaterial({ color:0x222244 }));
-    blueLight.position.set(.48,2.3,0); lightBar.add(blueLight);
+    blueLight.position.set(.48,1.72,0); lightBar.add(blueLight);/*v159*/
     car.add(lightBar);
     const redPoint = new THREE.PointLight(0xff0000,0,30); redPoint.position.set(-.32,1.54,0); car.add(redPoint);
     const bluePoint = new THREE.PointLight(0x0066ff,0,30); bluePoint.position.set(.32,1.54,0); car.add(bluePoint);
@@ -6741,14 +8106,14 @@ function updateOnePolice(p, dt){
             p.speed*=0.7;
         }
     }
-    if(distance<5&&Math.abs(playerCar.position.y-car.position.y)<3&&orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),car.position.x,car.position.z,Math.sin(car.rotation.y),Math.cos(car.rotation.y),1.48,0.84,1.5,0.85,0.12)){ // v26/v29: контакт с полицией
+    if(distance<5&&Math.abs(playerCar.position.y-car.position.y)<3&&orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),car.position.x,car.position.z,Math.sin(car.rotation.y),Math.cos(car.rotation.y),(typeof pedKillMode==='function'&&pedKillMode()?0.35:1.48),(typeof pedKillMode==='function'&&pedKillMode()?0.3:0.84),1.5,0.85,0.12)){ // v26/v29/*v182*/: контакт с полицией
         if(lowSpeed()){ p.speed*=0.95; } else { p.speed*=0.7; if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); audioCrash('car'); } }
     }
 
     updatePoliceTerrain(p, dt);
     clampAboveTerrain(car, POLICE_RADIUS, 0.05);
     bridgeRailClamp(car, POLICE_RADIUS);
-    if(distance<5&&wanted>=1&&Math.abs(playerCar.position.y-car.position.y)<3) gameOver('Поліція спіймала тебе!');
+    if(distance<5&&wanted>=1&&Math.abs(playerCar.position.y-car.position.y)<3){ try{ if(typeof progDemoteAtPlayer==='function') progDemoteAtPlayer(); }catch(e){} gameOver(t('caught')); }/*v177*/
     return distance;
 }
 
@@ -6756,7 +8121,7 @@ let __litPolice=-1, __litT=0;
 function updatePolice(dt){
     let minDist = Infinity, _ni=0;
     for(let _pi=0;_pi<policeCars.length;_pi++){
-        const p=policeCars[_pi];
+        const p=policeCars[_pi]; if(p.taken) continue;/*v181*/
         const d = updateOnePolice(p, dt);
         if(d<minDist){ minDist=d; _ni=_pi; }
     }
@@ -6891,6 +8256,24 @@ function activateCheckpoint(){
 
 const MAX_POLICE_CARS = 8;
 
+function policeSnapToRoad(x,z){
+  try{
+    var pr=null;
+    try{ pr=policeProjectToRoad(x,z); }catch(e){}
+    if(!pr||!pr.street||!pr.street.path||!pr.street.path.segs) return null;
+    var bx=x,bz=z,bd=Infinity;
+    for(const sg of pr.street.path.segs){
+      var dx=sg.x2-sg.x1,dz=sg.z2-sg.z1;
+      var l2=dx*dx+dz*dz||1;
+      var t=((x-sg.x1)*dx+(z-sg.z1)*dz)/l2;
+      t=Math.max(0,Math.min(1,t));
+      var px=sg.x1+dx*t,pz=sg.z1+dz*t;
+      var d=Math.hypot(x-px,z-pz);
+      if(d<bd){bd=d;bx=px;bz=pz;}
+    }
+    return {x:bx,z:bz,street:pr.street,s:pr.s};
+  }catch(e){ return null; }
+}/*v165 police spawns on road, never in yards*/
 function spawnPoliceNear(x, z){
     if(policeCars.length >= MAX_POLICE_CARS) return;
     const cp = checkpoints[currentCheckpoint];
@@ -6904,8 +8287,11 @@ function spawnPoliceNear(x, z){
                 if(stairBlockAt(tx,tz)) continue;
                 if(onRails(tx,tz,1.5)) continue;
                 if(signNear(tx,tz,2.0)) continue;
+        if(stopBlockedAt(tx,tz,2.0)) continue;/*v157*/
         if(cp && Math.hypot(tx-cp.position.x,tz-cp.position.z)<70) continue;
-        px=tx; pz=tz; ok=true; break;
+        var _psn=null; try{ _psn=policeSnapToRoad(tx,tz); }catch(e){}
+        if(!_psn) continue;
+        px=_psn.x; pz=_psn.z; ok=true; break;
     }
     if(!ok) return;
     createPoliceCar(px, pz, Math.random()*Math.PI*2);
@@ -6934,12 +8320,13 @@ function updateCheckpoint(){
     if(distance<CHECKPOINT_TRIGGER_RADIUS){
         score+=500;
         try{achCheckpoint();audioChime();}catch(e){}
+        try{ if(typeof progOnCheckpointAt==='function') progOnCheckpointAt(cp.position.x,cp.position.z); }catch(e){}/*v177*/
         // За каждый собранный чекпоинт в погоню добавляется ещё одна
         // патрульная машина рядом с местом ТОЛЬКО ЧТО собранного
         // чекпоинта — усложняет игру по мере продвижения.
         spawnPoliceNear(cp.position.x, cp.position.z);
         currentCheckpoint++;
-        if(currentCheckpoint>=checkpoints.length){ currentCheckpoint=0; lap++; score+=2000;
+        if(currentCheckpoint>=checkpoints.length){ currentCheckpoint=0; lap++; score+=2000; try{ if(typeof progOnLap==='function') progOnLap(); }catch(e){}/*v177*/
       try{achLap();}catch(e){}
       CHECKPOINT_ROUTE=buildCheckpointRoute();
       for(const cp of checkpoints){ scene.remove(cp); }
@@ -6973,13 +8360,13 @@ function orientedHit(px,pz,fx,fz,ox,oz,ofx,ofz,hl1,hw1,hl2,hw2,m){
 // v58: тихий ход <30 км/ч — контакты мягкие: без аварий, звезд, падений
 function lowSpeed(){ try{ return Math.abs(typeof playerSpeed!=='undefined'?playerSpeed:0)*3.6<30; }catch(e){ return false; } }
 function __railBlock(){ // v26
-    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'){ try{ if(playerCar.position.y>getRoadY(playerCar.position.x,playerCar.position.z)+3) return; }catch(e){} } // v102: вертолет выше — мимо поездов: боты объезжают стоячего
+    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'||SAVE.inv.curCar==='heliLow'){ try{ if(playerCar.position.y>getRoadY(playerCar.position.x,playerCar.position.z)+3) return; }catch(e){} } // v102: вертолет выше — мимо поездов: боты объезжают стоячего
     if(typeof railVehicles!=='undefined') for(const rv of railVehicles){
         const _us2=rv.units;
         for(let _ui2=0;_ui2<_us2.length;_ui2++){
             const u=_us2[_ui2];
             const _uy=Math.sin(u.yaw||0), _uz=Math.cos(u.yaw||0);
-            if(!orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),u.x,u.z,_uy,_uz,1.48,0.84,u.hl||4.0,u.hw||1.2,0.3)) continue;
+            if(!orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),u.x,u.z,_uy,_uz,(typeof pedKillMode==='function'&&pedKillMode()?0.35:1.48),(typeof pedKillMode==='function'&&pedKillMode()?0.3:0.84),u.hl||4.0,u.hw||1.2,0.3)) continue;/*v182*/
             if(lowSpeed()){ playerSpeed*=0.6; }
             else { if((window.__railCD||0)<=0){ collisionCooldown=1.0; score=Math.max(0,score-200); addWanted(1); window.__railCD=1.0; } playerSpeed*=0.35; audioCrash('car'); }
             const ddx=playerCar.position.x-u.x, ddz=playerCar.position.z-u.z;
@@ -6996,8 +8383,8 @@ function updateTrafficCollisions(){
     const pspm=0.12;
     for(const car of trafficCars){
         const distance = carDistanceTo(playerCar.position.x,playerCar.position.z, car.position.x,car.position.z);
-        if(distance<5&&Math.abs(playerCar.position.y-car.position.y)<2.5&&sweptHit(playerCar.position.x,playerCar.position.z,pfx,pfz,car.position.x,car.position.z,Math.sin(car.rotation.y),Math.cos(car.rotation.y),1.48,0.84,1.5,0.85,pspm)){
-            if(lowSpeed()){ playerSpeed*=0.85; } else { collisionCooldown=1.0; playerSpeed*=0.35; score=Math.max(0,score-200); addWanted(1); audioCrash('car'); }
+        if(distance<5&&Math.abs(playerCar.position.y-car.position.y)<2.5&&sweptHit(playerCar.position.x,playerCar.position.z,pfx,pfz,car.position.x,car.position.z,Math.sin(car.rotation.y),Math.cos(car.rotation.y),(typeof pedKillMode==='function'&&pedKillMode()?0.35:1.48),(typeof pedKillMode==='function'&&pedKillMode()?0.3:0.84),1.5,0.85,pspm)){/*v182*/
+            if(typeof pedKillMode==='function'&&pedKillMode()){ if(typeof trafficKill==='function') trafficKill(); } else if(lowSpeed()){ playerSpeed*=0.85; } else { collisionCooldown=1.0; playerSpeed*=0.35; score=Math.max(0,score-200); addWanted(1); audioCrash('car'); }
             const dx=playerCar.position.x-car.position.x, dz=playerCar.position.z-car.position.z;
             const len=Math.sqrt(dx*dx+dz*dz)||1;
             shovePlayer(playerCar.position.x+dx/len*1.3,playerCar.position.z+dz/len*1.3);
@@ -7016,6 +8403,7 @@ window.addEventListener('keydown', e=>{
     keys[e.key]=true; keys[e.code]=true;
     if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
 });
+window.addEventListener('keydown', e=>{ try{ if(e.repeat) return; var k=e.code||e.key; if(k==='KeyF'||k==='Enter'){ if(typeof tryEnterExit==='function') tryEnterExit(); } }catch(err){} });/*v179*/
 window.addEventListener('keyup', e=>{ keys[e.key]=false; keys[e.code]=false; });
 
 let wanted=0, wantedMilestone=0;
@@ -7025,10 +8413,64 @@ wantedDiv.style.cssText='margin-top:4px;letter-spacing:1px;';
 for(let _si=0;_si<10;_si++){ const _sp=document.createElement('span'); _sp.textContent='\u2606'; _sp.style.cssText='font:normal 14px Arial;color:#9a9a9a;text-shadow:none;'; wantedDiv.appendChild(_sp); }
 const toastDiv=document.createElement('div');
 toastDiv.id='toast';
-toastDiv.style.cssText='position:absolute;left:50%;top:18%;transform:translateX(-50%);color:#fff;font:bold 22px Arial;text-shadow:0 0 8px #000,0 2px 2px #000;display:none;pointer-events:none;z-index:50;';
+toastDiv.style.cssText='position:absolute;left:50%;top:18%;transform:translateX(-50%);color:#fff;font:bold 22px Arial;text-shadow:0 0 8px #000,0 2px 2px #000;display:none;pointer-events:none;z-index:50;white-space:nowrap;max-width:96vw;';
 (function(){ if(document.body) document.body.appendChild(toastDiv); })();
+const districtDiv=document.createElement('div');
+districtDiv.id='districtToast';
+districtDiv.style.cssText='position:absolute;left:50%;top:18%;transform:translateX(-50%);color:#ffd43c;font:bold 30px Arial;text-shadow:0 0 18px #ffffff,0 2px 0 #000;display:none;pointer-events:none;z-index:49;white-space:nowrap;max-width:96vw;';
+(function(){ if(document.body) document.body.appendChild(districtDiv); })();
+function distTopFor(hudB,toastB,toastOn,vh){
+  try{
+    var base=(+hudB||0)+10;
+    if(toastOn) base=(+toastB||0)+8;
+    var mx=(+vh||800)-80;
+    if(!(mx>40))mx=40;
+    if(!(base>0))base=0;
+    return Math.min(base,mx);
+  }catch(e){ return 200; }
+}
+function showDistrict(txt){
+  try{
+    if(typeof districtDiv==='undefined'||!districtDiv) return;
+    districtDiv.textContent=txt;
+    districtDiv.style.fontSize=toastFitSize(txt,34)+'px';
+    districtDiv.style.display='block';
+    window.__distHoldUntil=performance.now()+3200;
+    var _tOn=false,_tB=0;
+    try{ _tOn=(typeof toastDiv!=='undefined'&&toastDiv&&toastDiv.style.display==='block'); if(_tOn&&toastDiv.getBoundingClientRect) _tB=toastDiv.getBoundingClientRect().bottom; }catch(e){}
+    var _pp=false;
+    try{ _pp=(window.innerHeight>window.innerWidth)&&(window.innerWidth<=600); }catch(e){}
+    if(_pp){
+      var _hb=0;
+      try{ var _he=document.getElementById('hud'); if(_he&&_he.getBoundingClientRect) _hb=_he.getBoundingClientRect().bottom; }catch(e){}
+      districtDiv.style.top=distTopFor(_hb,_tB,_tOn,window.innerHeight)+'px';
+    } else { districtDiv.style.top='18%'; }
+  }catch(e){}
+}/*v164 district alert below hud, toast untouched*/
 let toastT=0;
-function showToast(txt,kind){ try{audioBlip((kind==='good'||kind==='warn')?'good':'bad');}catch(e){} if(typeof toastDiv==='undefined'||!toastDiv) return; toastDiv.textContent=txt; toastDiv.style.display='block'; toastT=performance.now(); if(kind==='good'){ toastDiv.style.color='#2b5eff'; toastDiv.style.fontSize='40px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } else if(kind==='warn'){ toastDiv.style.color='#ffd43c'; toastDiv.style.fontSize='34px'; toastDiv.style.textShadow='0 0 18px #ffffff,0 2px 0 #000'; } else { toastDiv.style.color='#ff2a2a'; toastDiv.style.fontSize='40px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } }
+function toastFitSize(txt,base){
+  try{
+    var s=String(txt||'');
+    var n=s.length||1;
+    var w=window.innerWidth||800;
+    var h=window.innerHeight||600;
+    var por=h>w;
+    var mx=por?30:44;
+    var fit=Math.floor(w*0.94/(n*0.62));
+    if(!(fit>0))fit=12;
+    return Math.max(12,Math.min(base,mx,fit));
+  }catch(e){ return base; }
+}/*v162 one-line toast, portrait max 30, landscape max 44*/
+function toastTopFor(hudB,vw,vh){
+  try{
+    var t=(+hudB||0)+10;
+    var mx=(+vh||800)-120;
+    if(!(mx>40))mx=40;
+    if(!(t>0))t=0;
+    return Math.min(t,mx);
+  }catch(e){ return 140; }
+}/*v163 toast below hud in portrait*/
+function showToast(txt,kind){ try{audioBlip((kind==='good'||kind==='warn')?'good':'bad');}catch(e){} if(typeof toastDiv==='undefined'||!toastDiv) return; toastDiv.textContent=txt; toastDiv.style.display='block'; toastT=performance.now(); if(kind==='good'){ toastDiv.style.color='#2b5eff'; toastDiv.style.fontSize=toastFitSize(txt,40)+'px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; } else if(kind==='warn'){ toastDiv.style.color='#ffd43c'; toastDiv.style.fontSize=toastFitSize(txt,34)+'px'; toastDiv.style.textShadow='0 0 18px #ffffff,0 2px 0 #000'; } else { toastDiv.style.color='#ff2a2a'; toastDiv.style.fontSize=toastFitSize(txt,40)+'px'; toastDiv.style.textShadow='0 0 22px #ffffff,0 2px 0 #000'; try{ var _pp=false; try{ _pp=(window.innerHeight>window.innerWidth)&&(window.innerWidth<=600); }catch(e){} if(_pp){ var _hb=0; try{ var _he=document.getElementById('hud'); if(_he&&_he.getBoundingClientRect) _hb=_he.getBoundingClientRect().bottom; }catch(e){} toastDiv.style.top=toastTopFor(_hb,window.innerWidth,window.innerHeight)+'px'; } else { toastDiv.style.top='18%'; } }catch(e){} } }
 (function(){ const _se=document.getElementById('score'); if(_se&&_se.parentNode&&_se.parentNode.insertBefore) _se.parentNode.insertBefore(wantedDiv,_se.nextSibling); else if(document.body) document.body.appendChild(wantedDiv); })();
 function updateStarsUI(){ if(typeof wantedDiv==='undefined'||!wantedDiv) return; const kids=wantedDiv.children||[]; for(let i=0;i<kids.length&&i<10;i++){ const on=i<wanted; kids[i].textContent=on?'\u2605':'\u2606'; kids[i].style.cssText=on? 'font:bold 20px Arial;color:#ff2222;text-shadow:0 0 6px #ff2222,0 0 12px #ff5500;': 'font:normal 14px Arial;color:#9a9a9a;text-shadow:none;'; } }
 function addWanted(n){ if(window.__ghost) return;
@@ -7151,6 +8593,8 @@ function deckSnapY(x,z,tx,tz){
         let best=null, bd=1e9;
         for(const br of BRIDGES){
             const halfW=Math.max(br.width||6,6)/2;
+            /*A3 bbox reject before O(segs) distanceToPath*/
+            { const _bq=brBbox(br); if(x<_bq.minX-halfW-2||x>_bq.maxX+halfW+2||z<_bq.minZ-halfW-2||z>_bq.maxZ+halfW+2) continue; }
             if(distanceToPath(br.path,x,z)>halfW+1.0) continue;
             if(tx!==undefined){
                 const _bb4=brBbox(br);
@@ -7246,7 +8690,8 @@ function shovePlayer(nx,nz){
     if(!circleHitsBuilding({x:hx,z:hz},1.0)){ playerCar.position.x=hx; playerCar.position.z=hz; }
 }
 function updatePlayer(dt){
-    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'){ updateHeli(dt); return; }if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&(SAVE.inv.curCar==='boat'||SAVE.inv.curCar==='ship')){ updateBoat(dt); return; }/*v104*/ // v102: полет
+    try{ if(window.__ride&&typeof railRideTick==='function'){ if(railRideTick(dt)) return; } }catch(e){}/*v179*/
+    if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar==='heli'||SAVE.inv.curCar==='heliLow'){ updateHeli(dt); return; }if(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&(SAVE.inv.curCar==='boat'||SAVE.inv.curCar==='ship')){ updateBoat(dt); return; }/*v104*/ // v102: полет
     try{ if(window.__spawnXY&&!window.__spawnDone&&typeof applyCoordSpawn==='function'&&typeof playerCar!=='undefined'&&playerCar){ window.__spawnDone=true; applyCoordSpawn(); } }catch(e){} // v95
     const forward = keys.w||keys.W||keys.KeyW||keys.ArrowUp||joystickState.y<-0.2;
     const reverse = keys.s||keys.S||keys.KeyS||keys.ArrowDown||joystickState.y>0.2;
@@ -7258,19 +8703,19 @@ function updatePlayer(dt){
     else if(reverse) playerSpeed -= 40*dt;
     else playerSpeed *= Math.pow(0.35,dt);
 
-    playerSpeed = THREE.MathUtils.clamp(playerSpeed,-60,P_FWDMAX);
+    playerSpeed = THREE.MathUtils.clamp(playerSpeed,(typeof progTopLo==='function'?progTopLo():-60),(typeof progTopHi==='function'?progTopHi():60));/*v181*/
     const speedFactor = Math.min(1, Math.abs(playerSpeed)/15);
 
-    if(Math.abs(steeringInput)>0.01) steering += steeringInput*2.5*dt*Math.max(0.25,speedFactor);
+    if(Math.abs(steeringInput)>0.01) steering += steeringInput*2.5*dt*Math.max((typeof pedKillMode==='function'&&pedKillMode()?1:0.25),speedFactor);/*v178*/
     else steering *= Math.pow(0.05,dt);
     steering = THREE.MathUtils.clamp(steering,-0.78,0.78);
 
-    playerCar.rotation.y += steering*speedFactor*dt*2.3*(playerSpeed<0?-1:1); // v32: назад руль наоборот
+    playerCar.rotation.y += (typeof pedKillMode==='function'&&pedKillMode()?steering*1.05*dt*(playerSpeed<0?-1:1):steering*speedFactor*dt*2.3*(playerSpeed<0?-1:1));/*v179*/ // v32: назад руль наоборот
 
     const move=playerSpeed*dt;
     const dx=Math.sin(playerCar.rotation.y)*move, dz=Math.cos(playerCar.rotation.y)*move;
 
-    const moved = moveWithBuildingCollision(playerCar,dx,dz,BODY_RADIUS);
+    const moved = moveWithBuildingCollision(playerCar,dx,dz,(typeof pedKillMode==='function'&&pedKillMode()?0.35:BODY_RADIUS));/*v182*/
     if(!moved){
         playerSpeed*=0.15;
         if(lowSpeed()){ buildingCollisionCooldown=0.3; } else if(buildingCollisionCooldown<=0){ score=Math.max(0,score-200); buildingCollisionCooldown=1.0; addWanted(1); audioCrash('house'); }
@@ -7283,9 +8728,9 @@ function updatePlayer(dt){
         else if(hit){
             const c=hit.c, dd=Math.sqrt(hit.q);
             const _cfx=Math.sin(c.facing), _cfz=Math.cos(c.facing);
-            if(orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),c.x,c.z,_cfx,_cfz,1.48,0.84,2.3,0.9,0.12)){
+            if(orientedHit(playerCar.position.x,playerCar.position.z,Math.sin(playerCar.rotation.y),Math.cos(playerCar.rotation.y),c.x,c.z,_cfx,_cfz,(typeof pedKillMode==='function'&&pedKillMode()?0.35:1.48),(typeof pedKillMode==='function'&&pedKillMode()?0.3:0.84),2.3,0.9,0.12)){/*v182*/
             shovePlayer(c.x+hit.ddx/dd*hit.rr,c.z+hit.ddz/dd*hit.rr);
-            nudgeParked(hit);
+            if(typeof pedKillMode==='function'&&pedKillMode()){} else nudgeParked(hit);/*v182*/
             if(lowSpeed()){ playerSpeed*=0.9; } else { playerSpeed*=0.5; if(collisionCooldown<=0){ collisionCooldown=1.0; addWanted(1); audioCrash('car'); } }
             }
         }
@@ -7392,7 +8837,7 @@ function toggleSettings(){
     }catch(e){}
 }
 window.mmZoom=window.mmZoom||0;
-function cycleMinimapZoom(){ window.mmZoom=((window.mmZoom||0)+1)%3; try{audioBlip('good');}catch(e){} }
+function cycleMinimapZoom(){ window.mmZoom=((window.mmZoom||0)+1)%4; try{audioBlip('good');}catch(e){} }
 function updateCamera(dt){
     if(camMode===1){
         const fx=Math.sin(playerCar.rotation.y), fz=Math.cos(playerCar.rotation.y);
@@ -7416,7 +8861,8 @@ function updateCamera(dt){
 
     const camYaw = playerCar.rotation.y + freeLookYaw;
     const dirX=-Math.sin(camYaw), dirZ=-Math.cos(camYaw);
-    const CD=(camMode===2?7.5:15), CL=(camMode===2?4:7);
+    const _isShip=(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&(SAVE.inv.curCar==='ship'||SAVE.inv.curCar==='shipLow'));/*v158*/
+    const CD=(camMode===2?(_isShip?14:7.5):(_isShip?34:15)), CL=(camMode===2?(_isShip?7:4):(_isShip?13:7));
     let k=0.15;
     for(let tt=1;tt>=0.15;tt-=0.05){
         const cx=playerCar.position.x+dirX*CD*tt, cz=playerCar.position.z+dirZ*CD*tt;
@@ -7442,10 +8888,10 @@ function updateCamera(dt){
 
 function drawMinimapZoomed(){
     try{
-        const H=window.mmZoom===2?500:2500;
+        const H=window.mmZoom===2?500:(window.mmZoom===3?150:2500);
         const cx=playerCar.position.x, cz=playerCar.position.z;
         const sc=MINIMAP_SIZE/(H*2);
-        const key=window.mmZoom+':'+Math.round(cx/250)+':'+Math.round(cz/250);
+        const _mq=window.mmZoom===3?25:250; const key=window.mmZoom+':'+Math.round(cx/_mq)+':'+Math.round(cz/_mq);
         if(!window.__mmCache||window.__mmCache.key!==key){
             const cv=document.createElement('canvas'); cv.width=MINIMAP_SIZE; cv.height=MINIMAP_SIZE;
             const g=cv.getContext('2d');
@@ -7453,8 +8899,9 @@ function drawMinimapZoomed(){
             g.fillStyle='#16201a'; g.fillRect(0,0,MINIMAP_SIZE,MINIMAP_SIZE);
             g.lineCap='round'; g.lineJoin='round';
             g.strokeStyle='rgba(140,200,255,.25)'; g.lineWidth=1;
-            for(let gx=Math.ceil((cx-H)/1000)*1000; gx<=cx+H; gx+=1000){ g.beginPath(); g.moveTo(PX(gx),PZ(cz-H)); g.lineTo(PX(gx),PZ(cz+H)); g.stroke(); }
-            for(let gz=Math.ceil((cz-H)/1000)*1000; gz<=cz+H; gz+=1000){ g.beginPath(); g.moveTo(PX(cx-H),PZ(gz)); g.lineTo(PX(cx+H),PZ(gz)); g.stroke(); }
+            const _mgs=H<=500?100:1000;
+            for(let gx=Math.ceil((cx-H)/_mgs)*_mgs; gx<=cx+H; gx+=_mgs){ g.beginPath(); g.moveTo(PX(gx),PZ(cz-H)); g.lineTo(PX(gx),PZ(cz+H)); g.stroke(); }
+            for(let gz=Math.ceil((cz-H)/_mgs)*_mgs; gz<=cz+H; gz+=_mgs){ g.beginPath(); g.moveTo(PX(cx-H),PZ(gz)); g.lineTo(PX(cx+H),PZ(gz)); g.stroke(); }
             g.strokeStyle='rgba(255,220,60,.9)';
             for(const dd of OSM_DATA.districts){
                 if(!dd.p||dd.name==='@coord') continue;
@@ -7514,7 +8961,7 @@ function buildDistrictBorders(){
     if(window.__distBorders) return;
     try{
         const pos=[], col=[];
-        const R=0.55, G=0.45, B=0.08, H=5;
+        const R=0.18, G=0.15, B=0.03, H=10;
         for(const dd of OSM_DATA.districts){
             if(!dd.p||dd.name==='@coord') continue;
             for(const ring of dd.p){
@@ -7675,7 +9122,7 @@ function districtWatch(){
         if(nm&&nm!==window.__lastDist){
             const lastT=window.__lastDistT[nm]||0;
             if(!lastT||now-lastT>3000){
-                try{showToast(distDisplay(nm),'warn');}catch(e){}
+                try{showDistrict(distDisplay(nm));}catch(e){}
                 window.__lastDistT[nm]=now; window.__toastHoldUntil=now+3200;
             }
         }
@@ -7785,9 +9232,21 @@ const _hudCache={};
 function setHudText(id,v){ v=String(v); if(_hudCache[id]!==v){ _hudCache[id]=v; document.getElementById(id).textContent=v; } }
 function qcapFor(m){ m=(m===undefined||m===null)?3:m; return Math.min(devicePixelRatio,1.5)*([0.55,1.0,0.7,1.0][m]||1.0); }
 function volScaled(v,def){ v=(v===undefined||v===null)?def:v; v=Math.max(0,Math.min(100,v))/100; return v*v; }
+var __addrCache={x:1e18,z:1e18,txt:''};
+function playerAddressAt(x,z){
+  try{
+    var dx=x-__addrCache.x, dz=z-__addrCache.z;
+    if(__addrCache.txt&&dx*dx+dz*dz<400) return __addrCache.txt;
+    var s='';
+    try{ s=checkpointAddress(x,z)||''; }catch(e){ s=''; }
+    if(!s){ try{ s=nearestStreetName(x,z)||''; }catch(e){} }
+    __addrCache={x:x,z:z,txt:s};
+    return s;
+  }catch(e){ try{ return nearestStreetName(x,z); }catch(e2){ return ''; } }
+}/*v163 R35: precise address with house number, 20m cache*/
 function updateHUD(){
     const speed = Math.round(Math.abs(playerSpeed)*3.6);
-    if(typeof toastDiv!=='undefined'&&toastDiv&&toastDiv.style.display==='block'&&performance.now()-toastT>2200&&performance.now()>((window.__toastHoldUntil)||0)) toastDiv.style.display='none';
+    if(typeof toastDiv!=='undefined'&&toastDiv&&toastDiv.style.display==='block'&&performance.now()-toastT>2200&&performance.now()>((window.__toastHoldUntil)||0)) toastDiv.style.display='none'; try{ if(typeof districtDiv!=='undefined'&&districtDiv&&districtDiv.style.display==='block'&&performance.now()>((window.__distHoldUntil)||0)) districtDiv.style.display='none'; }catch(e){}
     setHudText('speed',speed);
     setHudText('score',score);
     setHudText('checkpoint',`${currentCheckpoint+1} / ${checkpoints.length}`);
@@ -7809,11 +9268,23 @@ function updateHUD(){
         updateHUD._t = performance.now();
         try{ const _ce=document.getElementById('coords');
         if(_ce) _ce.innerHTML='X: '+Math.round(playerCar.position.x)+'<br>Y: '+Math.round(playerCar.position.z); }catch(e){}
-        const curName = (typeof nearestStreetName==='function') ? nearestStreetName(playerCar.position.x, playerCar.position.z) : '';
+        function distShort(ukName){
+  try{
+    var s=String(ukName||'');
+    var nk=s.replace(/ +район$/,'').trim();
+    if(!nk||nk===s) return distDisplay(s);
+    var L='uk';
+    try{ L=SAVE.settings.lang; }catch(e){}
+    if(L==='uk') return nk;
+    if(typeof DISTR!=='undefined'&&DISTR&&DISTR[L]&&DISTR[L][nk]!==undefined) return DISTR[L][nk];
+    return nk;
+  }catch(e){ return ukName; }
+}/*v164 subtarget short district, R33 data intact*/
+const curName = playerAddressAt(playerCar.position.x, playerCar.position.z);
         const micro = getMicrodistrict(playerCar.position.x, playerCar.position.z);
         const distr = getDistrictName(playerCar.position.x, playerCar.position.z);
         const el = document.getElementById('subtarget');
-        if(el) el.textContent =t('here')+': '+(trName(curName)||'\u2014')+' • '+trName(micro)+' ('+distDisplay(distr)+')';
+        if(el) el.textContent =t('here')+': '+(trName(curName)||'\u2014')+' • '+trName(micro)+' ('+distShort(distr)+')';
         // Поверхность под машиной: мост / вода / парк / песок (временно, заметно)
         (function(){
             const px=playerCar.position.x, pz=playerCar.position.z;
@@ -7876,7 +9347,7 @@ function restartGame(){
     playerCar.position.set(initPlayerX, getRoadY(initPlayerX,initPlayerZ), initPlayerZ);
     playerCar.rotation.y = Math.atan2(playerStartP.tx, playerStartP.tz);
     try{ try{if(dn==='@coord'&&window.__startMode&&window.__startMode.type==='coord'&&isFinite(window.__startMode.x)&&isFinite(window.__startMode.z)&&typeof ensureVirtualDistrict==='function')ensureVirtualDistrict(window.__startMode.x,window.__startMode.z);}catch(e){} if(typeof applyDistrictSpawn==='function') applyDistrictSpawn(); }catch(e){}
-    playerSpeed=0; steering=0;
+    playerSpeed=0; steering=0; try{ if(typeof progApplyVehicle==='function') progApplyVehicle(); }catch(e){} try{ window.__ride=null; try{ playerCar.visible=true; }catch(e){} }catch(e){} try{ var _tt=window.__taken; window.__taken=null; window.__streetCar=false; if(_tt&&_tt.kind==='rec'&&_tt.rec){ try{ delete _tt.rec.taken; }catch(e){} } for(var _tk=0;_tk<trafficCars.length;_tk++){ try{ trafficCars[_tk].userData.taken=false; }catch(e){} try{ trafficCars[_tk].visible=true; }catch(e){} } if(typeof policeCars!=='undefined'){ for(var _pk=0;_pk<policeCars.length;_pk++){ try{ policeCars[_pk].taken=false; }catch(e){} } } }catch(e){}/*v177*//*v179*//*v181*/
 
     // убираем всех "лишних" полицейских, добавленных за чекпоинты,
     // оставляем только первую машину и возвращаем её на старт
@@ -7898,9 +9369,11 @@ function restartGame(){
                 if(stairBlockAt(tx,tz)) continue;
                 if(onRails(tx,tz,1.5)) continue;
                 if(signNear(tx,tz,2.0)) continue;
-            p0.car.position.set(tx, getRoadY(tx,tz), tz);
-            const pr=policeProjectToRoad(tx,tz); if(pr){ p0.street=pr.street; p0.s=pr.s; }
-            p0.lastX=tx; p0.lastZ=tz; p0.speed=0; p0.stuckT=0;
+            var _ps0=null; try{ _ps0=policeSnapToRoad(tx,tz); }catch(e){}
+            if(!_ps0) continue;
+            p0.car.position.set(_ps0.x, getRoadY(_ps0.x,_ps0.z), _ps0.z);
+            p0.street=_ps0.street; p0.s=_ps0.s;
+            p0.lastX=_ps0.x; p0.lastZ=_ps0.z; p0.speed=0; p0.stuckT=0;
             break;
         }
     }catch(e){}
@@ -8009,6 +9482,7 @@ function animate(now){
 
     if(!paused && !gameEnded){
         updatePlayer(dt);
+        try{ if(typeof animatePed==='function') animatePed(dt); }catch(e){}/*v177*/
         try{statTick(dt);}catch(e){}
         try{saveTick(dt);}catch(e){}
         updateChunkStreaming(dt, false);
@@ -8021,6 +9495,8 @@ function animate(now){
         updateChunkMovers(dt);
         try{ updateRailVehicles(dt); }catch(e){}
         updateDestructibles(dt);
+        try{if(typeof updatePatrolBoats==='function')updatePatrolBoats(dt);}catch(e){}/*v156*/
+        try{if(typeof updateWaterTraffic==='function')updateWaterTraffic(dt);}catch(e){}/*v159*/
         try{ updateSignHits(dt); updateStreetSignHits(dt); }catch(e){}
         if(Math.abs(playerSpeed)>10){ score+=Math.floor(Math.abs(playerSpeed)*dt); const _ms=Math.floor(score/1000); if(_ms>wantedMilestone){ wantedMilestone=_ms; if(wanted>0){ {wanted--; updateStarsUI();
     try{curStats().lost++; if(wanted===0&&window.__hit10){curStats().esc10=1; window.__hit10=false;} checkAch();}catch(e){}} showToast(t('starMinus'),'good'); } } }
@@ -8033,7 +9509,7 @@ function animate(now){
     if(cpBeam.visible){ cpBeam.material.opacity=0.26+0.12*Math.sin(now*0.004); cpBeam.rotation.y+=dt*0.4; }
     updateDebugPanel(dt);
     frameNo++; // v84
-    if((mmFrame=(mmFrame+1)%3)===0) drawMinimap();
+    if((mmFrame=(mmFrame+1)%(window.mmZoom?2:3))===0) drawMinimap();
     perfT+=dt; if(perfHold>0) perfHold-=dt;
     if(perfT>1){
         perfT=0;
@@ -8043,6 +9519,11 @@ function animate(now){
         if(fpsSmoothed<30&&curPR>0.75){ renderer.setPixelRatio(Math.max(0.75,curPR-0.25)); perfHold=25; perfT=-2; }
         else if(fpsSmoothed>57&&perfHold<=0&&curPR<_cap-0.01){ renderer.setPixelRatio(Math.min(_cap,curPR+0.25)); perfHold=25; perfT=-2; }
     }
+    renderer.render(scene,camera);
+}
+
+// P1: ниже — код стартового экрана/спавна. Раньше он стоял ВНУТРИ animate(): функции были недоступны снаружи,
+// window.__coordOk появлялся только после первого кадра, а window.__spawnXY=null и addEventListener выполнялись каждый кадр.
 // v96: видимые ошибки сплэша + тройной путь координат + перехват кликов по любому #startBtn
 // v97: чтение всех дублей полей + журнал следа
 function readSpawnInputs(){
@@ -8126,12 +9607,19 @@ document.addEventListener('click',function(e){
     }catch(_){}
 },true);
 // v98: отчет о прошлом спавне + предзаполнение полей (самодиагностика)
+function lastSpawnText(pl){/*v160*/
+    try{
+        const L=(typeof SAVE!=='undefined'&&SAVE&&SAVE.settings&&SAVE.settings.lang)||'uk';
+        const M={uk:'\u041e\u0441\u0442\u0430\u043d\u043d\u0456\u0439 \u0441\u043f\u0430\u0432\u043d \u0431\u0443\u0432 \u0443',en:'Last spawn was at',ru:'\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0441\u043f\u0430\u0432\u043d \u0431\u044b\u043b \u0432',fr:'Dernier spawn :',de:'Letzter Spawn:',es:'\u00daltimo spawn:',it:'Ultimo spawn:',zh:'\u4e0a\u6b21\u51fa\u751f\u70b9\uff1a',ja:'\u524d\u56de\u306e\u30b9\u30dd\u30fc\u30f3\uff1a',ar:'\u0622\u062e\u0631 \u0638\u0647\u0648\u0631:',hi:'\u092a\u093f\u091b\u0932\u093e \u0938\u092a\u0949\u0928:'};
+        return (M[L]||M.uk)+' '+pl+'.';
+    }catch(e){ return pl; }
+}
 function renderSpawnReport(){
     try{
         const s=JSON.parse(localStorage.getItem('cc_spawn_report')||'null');
         if(!s) return;
         const e=document.getElementById('coordErr');
-        if(e){ e.style.color='#39ff6a'; e.textContent='Был старт: просили '+s.asked+' → поставили '+s.placed+' ('+s.src+')'; }
+        if(e){ e.style.color='#39ff6a'; e.textContent=lastSpawnText(s.placed); }
     }catch(_){}
 }
 function prefillSpawn(){
@@ -8193,18 +9681,16 @@ window.__coordOk=function(){
 // v93: старт по координатам X/Y со стартового экрана (для тестов точек карты)
 function applyCoordSpawn(){
     try{
-        let sx=NaN, sy=NaN, src='none';
-        try{ if(window.__spawnXY){ sx=window.__spawnXY.x; sy=window.__spawnXY.z; src='mem'; } }catch(e){}
-        try{ if(!isFinite(sx)||!isFinite(sy)){ const s=JSON.parse(localStorage.getItem('cc_spawn')||'null'); if(s){ sx=s.x; sy=s.z; src='ls'; } } }catch(e){}
-        try{ if(!isFinite(sx)||!isFinite(sy)){ const rr=readSpawnInputs(); const a=parseFloat(String(rr[0]).replace(',','.')), b=parseFloat(String(rr[1]).replace(',','.')); if(isFinite(a)&&isFinite(b)){ sx=a; sy=b; src='dom'; } } }catch(e){}
-        try{ slog('spawn entry: '+sx+','+sy+' via '+src); }catch(e){}
-        if(!isFinite(sx)||!isFinite(sy)){
-            const ex=document.getElementById('spawnX'), ey=document.getElementById('spawnY');
-            if(!ex||!ey) return;
-            sx=parseFloat(String(ex.value).replace(',','.')); sy=parseFloat(String(ey.value).replace(',','.'));
-        }
+        // P1: раньше при пустом __spawnXY функция читала старые значения из localStorage ('cc_spawn') и из DOM и
+        // перебрасывала игрока на прошлую точку даже в режиме «вся карта». Теперь — только при type==='coord'.
+        const m=window.__startMode;
+        if(!(m&&m.type==='coord')) return;
+        let sx=NaN, sy=NaN;
+        if(window.__spawnXY&&isFinite(window.__spawnXY.x)&&isFinite(window.__spawnXY.z)){ sx=window.__spawnXY.x; sy=window.__spawnXY.z; }
+        else if(isFinite(m.x)&&isFinite(m.z)){ sx=m.x; sy=m.z; }
         if(!isFinite(sx)||!isFinite(sy)) return;
-        placePlayerAt(sx,sy); // v101: единая посадка
+        try{ slog('spawn entry: '+sx+','+sy); }catch(e){}
+        placePlayerAt(sx,sy);
     }catch(e){}
 }
 function spawnToastText(ax,az,fx,fz,sd,w){
@@ -8214,6 +9700,39 @@ function spawnToastText(ax,az,fx,fz,sd,w){
         if(px!==qx||pz2!==qz){ s+=' ('+qx+','+qz+')'; }
         return s;
     }catch(e){ return 'X:'+fx+' Y:'+fz; }
+}
+// P1: ближайшая проезжая улица (поиск до ~700 м) и свободная точка на ней; возвращает {x,z,head} или null
+function snapSpawnToRoad(x,z){
+    const R=(typeof BODY_RADIUS!=='undefined'?BODY_RADIUS:1.5)+0.6;
+    const okPt=(px,pz)=>{
+        try{ if(getTerrainY(px,pz)<WATER_LEVEL+0.2) return false; }catch(e){}
+        try{ if(circleHitsBuilding({x:px,z:pz},R)) return false; }catch(e){ return false; }
+        try{ if(bridgeHeadroom(px,pz)<2.6) return false; }catch(e){}
+        try{ if(stairBlockAt(px,pz)) return false; }catch(e){}
+        try{ if(onRails(px,pz,1.5)) return false; }catch(e){}
+        try{ if(signNear(px,pz,2.0)) return false; }catch(e){}
+        return true;
+    };
+    for(const rad of [25,60,140,300,700]){
+        const cand=[];
+        for(const st of queryStreets(x,z,rad)){
+            if(st.cls!=='main'&&st.cls!=='service') continue;
+            if(st.bridge||st.path.total<12) continue;
+            const d=distanceToPath(st.path,x,z);
+            if(d<=rad) cand.push({st,d});
+        }
+        cand.sort((a,b)=>a.d-b.d);
+        for(const c of cand.slice(0,6)){
+            const s0=closestS(c.st.path,x,z);
+            for(let k=0;k<40;k++){
+                const sgn=(k&1)?1:-1, ds=Math.ceil(k/2)*4;
+                const s=Math.max(0,Math.min(c.st.path.total,s0+sgn*ds));
+                const p=samplePath(c.st.path,s,false);
+                if(okPt(p.x,p.z)) return {x:p.x,z:p.z,head:Math.atan2(p.tx,p.tz)};
+            }
+        }
+    }
+    return null;
 }
 function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиции (спавн и виртуальный район)
     try{
@@ -8229,10 +9748,11 @@ function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиц
             try{ if(bridgeHeadroom(x,z)<2.6) return false; }catch(e){}
             try{ if(stairBlockAt(x,z)) return false; }catch(e){}
             try{ if(onRails(x,z,1.5)) return false; }catch(e){}
+            try{ if(stopBlockedAt(x,z,2.1)) return false; }catch(e){}/*v157*/
             try{ if(signNear(x,z,2.0)) return false; }catch(e){}
             return true;
         };
-        let fx=tx, fz=tz;
+        let fx=tx, fz=tz, _snapHead=null;
         if(!free(tx,tz)){
             for(let r=3;r<=60;r+=3){
                 let done=false;
@@ -8244,13 +9764,20 @@ function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиц
                 if(done) break;
             }
         }
+        // P1: точка должна быть на суше и рядом с проезжей дорогой; иначе — ближайшая свободная точка на дороге
+        try{
+            let _dRoad=Infinity; try{ const _nr=nearestRoadProject(fx,fz); if(_nr){ const _pp=samplePath(_nr.street.path,_nr.s,false); _dRoad=Math.hypot(fx-_pp.x,fz-_pp.z); } }catch(e){}
+            const _land=(function(){ try{ return getTerrainY(fx,fz)>=WATER_LEVEL+0.2; }catch(e){ return true; } })();
+            if(!_land||_dRoad>12){ const _sn=snapSpawnToRoad(fx,fz); if(_sn){ fx=_sn.x; fz=_sn.z; _snapHead=_sn.head; } }
+            else { try{ const _nr2=nearestRoadProject(fx,fz); const _p2=samplePath(_nr2.street.path,_nr2.s,false); _snapHead=Math.atan2(_p2.tx,_p2.tz); }catch(e){} }
+        }catch(e){}
         var _sy2=0; try{ _sy2=getRoadY(fx,fz); if(!isFinite(_sy2)) _sy2=0; }catch(e){ _sy2=0; } playerCar.position.set(fx, _sy2, fz);
+        try{ if(typeof pedSidewalkAdjust==='function') pedSidewalkAdjust(); }catch(e){}/*v178*/
         try{ var _T140s=(typeof window!=='undefined'&&window&&typeof window.__t==='function')?window.__t:function(k){ return k; }; var _S140s=(typeof window.__coordHalf!=='undefined'&&window.__coordHalf>0)?window.__coordHalf*2:500; showToast(spawnToastText(tx0,tz0,fx,fz,_S140s,_T140s('distStart')),'good'); }catch(e){}
         try{ window.__spawnLog=window.__spawnLog||[]; window.__spawnLog.push('spawn '+Math.round(fx)+','+Math.round(fz)); if(window.__spawnLog.length>20) window.__spawnLog.shift(); }catch(e){} // v96
         try{ localStorage.setItem('cc_spawn_report',JSON.stringify({asked:[Math.round(tx0),Math.round(tz0)],placed:[Math.round(fx),Math.round(fz)],src:'place'})); }catch(e){}
-        try{ localStorage.setItem('cc_spawn',JSON.stringify({x:Math.round(fx),z:Math.round(fz)})); }catch(e){}
         try{ window.__spawnXY={x:fx,z:fz}; }catch(e){}
-        try{ playerCar.rotation.y=0; }catch(e){}
+        try{ playerCar.rotation.y=(_snapHead!==null)?_snapHead:0; }catch(e){} // P1: курс вдоль дороги
         try{ if(typeof playerSpeed!=='undefined') playerSpeed=0; }catch(e){}
         try{
             for(const p of policeCars){
@@ -8274,8 +9801,9 @@ function placePlayerAt(tx0,tz0){ // v101: посадка игрока+полиц
         return [fx,fz];
     }catch(e){ return null; }
 }
-    renderer.render(scene,camera);
-}
+// P1: экспорт для скрипта стартового экрана (он лежит в отдельном блоке script и не видит приватные функции async-обёртки)
+window.deactivateVirtualCard=deactivateVirtualCard; window.coordBorder3=coordBorder3; window.coordMsg=coordMsg;
+window.activateVirtual=activateVirtual; window.coordBorder=coordBorder;
 window.__startGame=function(){
     const sp=document.getElementById('splash'); if(sp) sp.style.display='none';
     try{
@@ -8324,6 +9852,7 @@ function applySkin(name){
 }
 function redeemCode(raw){
     const code=String(raw||'').trim().toUpperCase();
+    try{ if(typeof progRedeem==='function'){ if(progRedeem(code)) return; } }catch(e){}/*v177*/
     const b=BONUS[code];
     if(!b){ showToast(t('badCode'),'bad'); return; }
     if(SAVE.inv.codes.includes(code)){ showToast(t('badCode'),'bad'); return; }
@@ -8421,6 +9950,108 @@ function drawCarThumb(cv,mn){
     }catch(e){}
 }
 
+function vehKindWord(kind){/*v161*/
+    try{
+        const L=(typeof SAVE!=='undefined'&&SAVE&&SAVE.settings&&SAVE.settings.lang)||'uk';
+        const W={uk:{road:'\u0414\u043e\u0440\u043e\u0433\u0430',water:'\u0412\u043e\u0434\u0430',air:'\u041f\u043e\u0432\u0456\u0442\u0440\u044f'},en:{road:'Road',water:'Water',air:'Air'},ru:{road:'\u0414\u043e\u0440\u043e\u0433\u0430',water:'\u0412\u043e\u0434\u0430',air:'\u0412\u043e\u0437\u0434\u0443\u0445'},fr:{road:'Route',water:'Eau',air:'Air'},de:{road:'Stra\u00dfe',water:'Wasser',air:'Luft'},es:{road:'Carretera',water:'Agua',air:'Aire'},it:{road:'Strada',water:'Acqua',air:'Aria'},zh:{road:'\u9646\u8def',water:'\u6c34\u8def',air:'\u7a7a\u4e2d'},ja:{road:'\u9678\u8def',water:'\u6c34\u8def',air:'\u7a7a'},ar:{road:'\u0628\u0631\u064a',water:'\u0645\u0627\u0626\u064a',air:'\u062c\u0648\u064a'},hi:{road:'\u0938\u0921\u0915',water:'\u091c\u0932',air:'\u0935\u093e\u092f\u0941'}};
+        const _w=W[L]||W.uk;
+        return _w[kind]||kind;
+    }catch(e){ return kind; }
+}
+function VEH_ROSTER(){/*v161*/
+    return [
+        {m:'run',kind:'road',speed:10,icon:'run',on:true},
+        {m:'rollers',kind:'road',speed:20,icon:'rollers',on:true},
+        {m:'scoot30',kind:'road',speed:30,icon:'scooter',on:true},
+        {m:'bicyc40',kind:'road',speed:40,icon:'bicycle',on:true},
+        {m:'scoot50',kind:'road',speed:50,icon:'scooter',on:true},
+        {m:'mobil',kind:'road',speed:60,icon:'mobil',on:true},
+        {m:'coupe',kind:'road',speed:70,icon:'coupe',on:true},
+        {m:'boat',kind:'water',speed:80,icon:'boat',on:true},
+        {m:'jeep',kind:'road',speed:90,icon:'jeep',on:true},
+        {m:'italia',kind:'road',speed:100,icon:'italia',on:true},
+        {m:'heliLow',kind:'air',speed:110,icon:'chopper',on:true},
+        {m:'police',kind:'road',speed:120,icon:'police',on:true},
+        {m:'van',kind:'road',speed:130,icon:'van',on:true},
+        {m:null,kind:'water',speed:140,icon:'cabinboat',on:false},
+        {m:'armor',kind:'road',speed:150,icon:'armor',on:true},
+        {m:null,kind:'road',speed:160,icon:'moto',on:false},
+        {m:'kamaro',kind:'road',speed:170,icon:'kamaro',on:true},
+        {m:null,kind:'water',speed:180,icon:'yacht',on:false},
+        {m:'fenyr',kind:'road',speed:190,icon:'fenyr',on:true},
+        {m:'rally',kind:'road',speed:200,icon:'rally',on:true},
+        {m:'heli',kind:'air',speed:210,icon:'heli',on:true},
+        {m:'ghini',kind:'road',speed:220,icon:'ghini',on:true},
+        {m:'lamb',kind:'road',speed:240,icon:'lamb',on:true},
+        {m:'ship',kind:'water',speed:250,icon:'ship',on:true},
+        {m:null,kind:'air',speed:310,icon:'cessna',on:false},
+        {m:null,kind:'air',speed:410,icon:'boeing',on:false}
+    ];
+}
+function modelTopSpeed(mn){/*v161*/
+    try{
+        const _rs=VEH_ROSTER();
+        for(const _it of _rs){ if(_it.m===mn&&_it.on) return _it.speed/3.6; }
+    }catch(e){}
+    return null;
+}
+function heliAltMult(){/*v161*/
+    try{ const _c=(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar)||''; if(_c==='heli') return 2; }catch(e){}
+    return 1;
+}
+function drawVehIcon(cv,it){/*v161*/
+    try{
+        if(it.m&&(it.m==='old'||(typeof MODELS!=='undefined'&&MODELS.cars&&MODELS.cars[it.m]))){ drawCarThumb(cv,it.m); return; }
+        const c=cv.getContext('2d');
+        c.clearRect(0,0,64,44); c.fillStyle='#23262b'; c.fillRect(0,0,64,44);
+        c.strokeStyle='#8fa3bf'; c.fillStyle='#8fa3bf'; c.lineWidth=2;
+        const ic=it.icon||'box';
+        if(ic==='run'){ c.beginPath(); c.arc(32,10,4,0,Math.PI*2); c.stroke(); c.beginPath(); c.moveTo(32,14); c.lineTo(30,26); c.moveTo(32,18); c.lineTo(24,22); c.moveTo(32,18); c.lineTo(40,22); c.moveTo(30,26); c.lineTo(24,36); c.moveTo(30,26); c.lineTo(38,34); c.stroke(); }
+        else if(ic==='rollers'){ c.strokeRect(20,26,24,6); for(const wx of [24,32,40]){ c.beginPath(); c.arc(wx,36,3,0,Math.PI*2); c.stroke(); } }
+        else if(ic==='scooter'){ c.beginPath(); c.moveTo(18,36); c.lineTo(44,36); c.moveTo(44,36); c.lineTo(44,12); c.moveTo(38,12); c.lineTo(50,12); c.stroke(); c.beginPath(); c.arc(18,38,3,0,Math.PI*2); c.stroke(); }
+        else if(ic==='bicycle'){ c.beginPath(); c.arc(20,30,8,0,Math.PI*2); c.stroke(); c.beginPath(); c.arc(44,30,8,0,Math.PI*2); c.stroke(); c.beginPath(); c.moveTo(20,30); c.lineTo(30,18); c.lineTo(44,30); c.moveTo(30,18); c.lineTo(30,30); c.stroke(); }
+        else if(ic==='moto'){ c.beginPath(); c.arc(20,32,7,0,Math.PI*2); c.stroke(); c.beginPath(); c.arc(44,32,7,0,Math.PI*2); c.stroke(); c.strokeRect(26,22,14,8); }
+        else if(ic==='yacht'){ c.beginPath(); c.moveTo(10,32); c.lineTo(54,32); c.lineTo(46,40); c.lineTo(18,40); c.closePath(); c.stroke(); c.beginPath(); c.moveTo(32,32); c.lineTo(32,8); c.lineTo(48,32); c.closePath(); c.stroke(); }
+        else if(ic==='cabinboat'){ c.strokeRect(14,26,36,10); c.strokeRect(24,16,16,10); }
+        else if(ic==='cessna'){ c.beginPath(); c.moveTo(6,26); c.lineTo(58,26); c.moveTo(20,26); c.lineTo(20,16); c.lineTo(44,16); c.stroke(); c.strokeRect(28,22,12,6); }
+        else if(ic==='boeing'){ c.beginPath(); c.moveTo(4,28); c.lineTo(60,20); c.moveTo(14,28); c.lineTo(10,12); c.lineTo(30,14); c.stroke(); c.fillRect(24,22,20,5); }
+        else { c.strokeRect(18,14,28,18); }
+    }catch(e){}
+}
+function selectVehicleSpawn(it){/*v161*/
+    try{
+        if(!it||!it.m) return; if(typeof progIsUnlockedM==='function'){ if(!progIsUnlockedM(it.m)) return; } else if(!it.on) return;/*v177*/
+        const cur=(SAVE&&SAVE.inv&&SAVE.inv.curCar)||'old';
+        const curKind=(cur==='boat'||cur==='ship'||cur==='boatLow'||cur==='shipLow')?'water':((cur==='heli'||cur==='heliLow')?'air':'road');
+        try{
+            if(playerCar){
+                if(curKind==='water'){ try{ if(getTerrainY(playerCar.position.x,playerCar.position.z)<WATER_LEVEL) window.__lastWater={x:playerCar.position.x,z:playerCar.position.z}; }catch(e){} }
+                else { try{ if(getTerrainY(playerCar.position.x,playerCar.position.z)>=WATER_LEVEL+0.2) window.__lastLand={x:playerCar.position.x,z:playerCar.position.z}; }catch(e){} }
+            }
+        }catch(e){}
+        SAVE.inv.curCar=it.m; window.__streetCar=false; try{ if(typeof releaseTaken==='function') releaseTaken(); }catch(e){} writeSave(); rebuildPlayerMesh();
+        let px=null,pz=null;
+        try{
+            if(it.kind==='water'){
+                const lw=window.__lastWater;
+                if(lw){ try{ if(getTerrainY(lw.x,lw.z)<WATER_LEVEL){ px=lw.x; pz=lw.z; } }catch(e){} }
+                if(px===null){ try{ if(getTerrainY(0,-1600)<WATER_LEVEL){ px=0; pz=-1600; } }catch(e){} }
+                if(px===null){ try{ const s=portWaterSpot(); px=s.x; pz=s.z; }catch(e){} }
+            }else if(it.kind==='road'){
+                let onLand=false;
+                try{ onLand=playerCar&&getTerrainY(playerCar.position.x,playerCar.position.z)>=WATER_LEVEL+0.2; }catch(e){}
+                if(!onLand){
+                    const ll=window.__lastLand;
+                    if(ll){ try{ if(getTerrainY(ll.x,ll.z)>=WATER_LEVEL+0.2){ px=ll.x; pz=ll.z; } }catch(e){} }
+                    if(px===null){ try{ const sn=(typeof snapSpawnToRoad==='function'&&playerCar)?snapSpawnToRoad(playerCar.position.x,playerCar.position.z):null; if(sn){ px=sn.x; pz=sn.z; } }catch(e){} }
+                }
+            }
+        }catch(e){}
+        if(px!==null&&playerCar){ try{ playerCar.position.x=px; playerCar.position.z=pz; playerCar.position.y=WATER_LEVEL+1.0; if(typeof playerSpeed!=='undefined') playerSpeed=0; }catch(e){} }
+        try{ renderGarage(); }catch(e){}
+    }catch(e){}
+}
+/*@XINLINE:veh_img*/
 function renderGarage(){
     const gr=document.getElementById('garageRow');
     if(!gr) return;
@@ -8444,18 +10075,21 @@ function renderGarage(){
     lb2.textContent=t('model')+':';
     gr.appendChild(lb2);
     const mc=document.createElement('div');
-    const models=['old'].concat(Object.keys(MODELS.cars).filter(n=>n!=='heliLow'&&n!=='boatLow'&&n!=='shipLow')/*v104*/); // v102: вертолет в ангаре
+    const models=VEH_ROSTER();
+    for(const mn of models){ try{ if(typeof progIsUnlockedM==='function') mn.on=progIsUnlockedM(mn.m); }catch(e){} }/*v177*//*v161*/ // v102: вертолет в ангаре
     for(const mn of models){
         const b=document.createElement('button');
-        b.style.cssText='margin:0 4px 6px 0;padding:4px;border-radius:8px;border:2px solid '+(SAVE.inv.curCar===mn?'#ffd34d':'#555')+';background:#1d232a;color:#f2f2f2;cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;';
-        const cv=document.createElement('canvas'); cv.width=64; cv.height=44;
-        drawCarThumb(cv,mn);
-        b.appendChild(cv);
+        b.style.cssText='margin:0 4px 6px 0;padding:4px;border-radius:8px;border:2px solid '+(SAVE.inv.curCar===mn.m?'#ffd34d':'#555')+';background:#1d232a;color:#f2f2f2;cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;';
+        const _imk=mn.icon||mn.m;
+        const _url=(typeof VEH_IMG!=='undefined'&&VEH_IMG[_imk])?VEH_IMG[_imk]:null;
+        if(_url){ const _im=document.createElement('img'); _im.src=_url; _im.style.cssText='width:64px;height:71px;object-fit:cover;border-radius:6px;'; if(SAVE.inv.curCar===mn.m){ _im.style.filter='drop-shadow(0 0 6px #35c8ff) drop-shadow(0 0 2px #35c8ff)'; } b.appendChild(_im); }
+        else { const cv=document.createElement('canvas'); cv.width=64; cv.height=44; drawVehIcon(cv,mn); b.appendChild(cv); }
+        if(!mn.on){ b.style.opacity='0.45'; b.style.cursor='default'; }/*v161*/
         const lb=document.createElement('div');
-        lb.textContent=(mn==='old'?'Old':mn);
+        lb.textContent=vehKindWord(mn.kind)+' '+mn.speed;/*v161*/
         lb.style.cssText='font-size:10px;margin-top:2px;';
         b.appendChild(lb);
-        b.addEventListener('click',()=>{ SAVE.inv.curCar=mn; writeSave(); rebuildPlayerMesh(); try{if((mn==='boat'||mn==='ship')&&typeof portTeleport==='function'){portTeleport();}}catch(e){} renderGarage();/*v104*/ });
+        b.addEventListener('click',()=>{ selectVehicleSpawn(mn); });/*v161*/
         mc.appendChild(b);
     }
     gr.appendChild(mc);
@@ -8468,16 +10102,64 @@ MODELS.stop={"p":"k9b6PzlmHj5Kj32/Tg37P+BMwD+Y+ny/CYP6PzfvIj6Eh1O/8kL6P6MBDz6ATx
 /*@XINLINE:models_cars_heli*/
 const MODEL_FLIP={};
 const carGeoCache={};
+// P5: модели катера и корабля были упрощены так, что у 26% (катер) и 50% (корабль) треугольников обмотка (winding) перевёрнута:
+// computeVertexNormals() даёт им нормали ВНУТРЬ, освещение инвертируется -> борта «проваливаются», палуба выглядит перевёрнутой.
+// Здесь грани разворачиваются наружу относительно осевой точки корпуса на той же станции по длине, затем считаются сглаженные нормали.
+// P5: РЫЧАГ ОРИЕНТАЦИИ. Если на вашем устройстве катер/корабль всё ещё показан «на боку» или вверх дном, задайте поворот модели в радианах
+// [вокруг X, вокруг Y, вокруг Z], например катер лежит на правом борту -> [0,0,Math.PI/2] или [0,0,-Math.PI/2]; вверх дном -> [Math.PI,0,0].
+const WATER_MODEL_ROT={boat:[0,0,0],boatLow:[0,0,0],ship:[0,0,0],shipLow:[0,0,0]};
+function fixWaterMesh(pos,col,creaseDeg){
+    const nT=Math.floor(pos.length/9), P=new Float32Array(nT*9); P.set(pos.subarray?pos.subarray(0,nT*9):pos.slice(0,nT*9));
+    const C=col?new Float32Array(nT*9):null; if(C) C.set(col.subarray(0,nT*9));
+    let minZ=1e9,maxZ=-1e9; for(let i=2;i<nT*9;i+=3){ const z=P[i]; if(z<minZ)minZ=z; if(z>maxZ)maxZ=z; }
+    const L=Math.max(1e-6,maxZ-minZ), BINS=48, bz=(z)=>Math.max(0,Math.min(BINS-1,Math.floor((z-minZ)/L*BINS)));
+    const bx0=new Array(BINS).fill(1e9), bx1=new Array(BINS).fill(-1e9), bys=[]; for(let b=0;b<BINS;b++) bys.push([]);
+    for(let i=0;i<nT*9;i+=3){ const b=bz(P[i+2]); if(P[i]<bx0[b])bx0[b]=P[i]; if(P[i]>bx1[b])bx1[b]=P[i]; bys[b].push(P[i+1]); }
+    const xc=new Float32Array(BINS), yc=new Float32Array(BINS);
+    for(let b=0;b<BINS;b++){ const ys=bys[b]; if(!ys.length){ xc[b]=0; yc[b]=0; continue; } ys.sort((p,q)=>p-q);
+        const y0=ys[0], y90=ys[Math.floor((ys.length-1)*0.9)]; xc[b]=(bx0[b]+bx1[b])/2; yc[b]=y0+0.5*(y90-y0); }
+    for(let t=0;t<nT;t++){
+        const o=t*9; const ax=P[o],ay=P[o+1],az=P[o+2],bx=P[o+3],by=P[o+4],bz2=P[o+5],cx=P[o+6],cy=P[o+7],cz=P[o+8];
+        const mx=(ax+bx+cx)/3, my=(ay+by+cy)/3, mz=(az+bz2+cz)/3, b=bz(mz);
+        const zr=Math.max(minZ+0.2*L,Math.min(maxZ-0.2*L,mz));
+        const ox=mx-xc[b], oy=my-yc[b], oz=mz-zr;
+        const ux=bx-ax,uy=by-ay,uz=bz2-az, vx=cx-ax,vy=cy-ay,vz=cz-az;
+        const nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
+        if(nx*ox+ny*oy+nz*oz<0){            // меняем местами вершины 2 и 3 (и их цвета)
+            for(let k=0;k<3;k++){ let tmp=P[o+3+k]; P[o+3+k]=P[o+6+k]; P[o+6+k]=tmp; if(C){ tmp=C[o+3+k]; C[o+3+k]=C[o+6+k]; C[o+6+k]=tmp; } }
+        }
+    }
+    // сглаженные нормали с порогом угла (creaseDeg): усредняем нормали соседних граней, лежащих в пределах угла
+    const cosT=Math.cos((creaseDeg||50)*Math.PI/180), FN=new Float32Array(nT*3), UN=new Float32Array(nT*3);
+    for(let t=0;t<nT;t++){ const o=t*9;
+        const ux=P[o+3]-P[o],uy=P[o+4]-P[o+1],uz=P[o+5]-P[o+2], vx=P[o+6]-P[o],vy=P[o+7]-P[o+1],vz=P[o+8]-P[o+2];
+        const nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx, l=Math.hypot(nx,ny,nz)||1;
+        FN[t*3]=nx;FN[t*3+1]=ny;FN[t*3+2]=nz; UN[t*3]=nx/l;UN[t*3+1]=ny/l;UN[t*3+2]=nz/l; }
+    const map=new Map(); const key=(i)=>Math.round(P[i]*50)+','+Math.round(P[i+1]*50)+','+Math.round(P[i+2]*50);
+    for(let t=0;t<nT;t++) for(let k=0;k<3;k++){ const kk=key(t*9+k*3); let a=map.get(kk); if(!a){ a=[]; map.set(kk,a); } if(a.indexOf(t)<0) a.push(t); }
+    const N=new Float32Array(nT*9);
+    for(let t=0;t<nT;t++) for(let k=0;k<3;k++){
+        const a=map.get(key(t*9+k*3)); let sx=0,sy=0,sz=0;
+        for(const f of a){ if(UN[f*3]*UN[t*3]+UN[f*3+1]*UN[t*3+1]+UN[f*3+2]*UN[t*3+2]>=cosT){ sx+=FN[f*3]; sy+=FN[f*3+1]; sz+=FN[f*3+2]; } }
+        const l=Math.hypot(sx,sy,sz)||1; const o=t*9+k*3; N[o]=sx/l; N[o+1]=sy/l; N[o+2]=sz/l;
+    }
+    return {pos:P,col:C,nor:N};
+}
 function carGeos(name){
     if(carGeoCache[name]) return carGeoCache[name];
     const c=MODELS.cars[name];
     const pg=new THREE.BufferGeometry();
-    pg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(c.paint),3));
-    pg.computeVertexNormals();
+    const _wm=(name==='boat'||name==='boatLow'||name==='ship'||name==='shipLow'); // P5
+    if(_wm){ const _f=fixWaterMesh(b64F32(c.paint),null,50); pg.setAttribute('position',new THREE.Float32BufferAttribute(_f.pos,3)); pg.setAttribute('normal',new THREE.Float32BufferAttribute(_f.nor,3));
+        try{ const _r=WATER_MODEL_ROT[name]; if(_r&&(_r[0]||_r[1]||_r[2])){ if(_r[0]) pg.rotateX(_r[0]); if(_r[1]) pg.rotateY(_r[1]); if(_r[2]) pg.rotateZ(_r[2]); } }catch(e){} }
+    else{ pg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(c.paint),3));
+    pg.computeVertexNormals(); }
     const dg=new THREE.BufferGeometry();
     dg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(c.dark),3));
-    const _dc=b64F32(c.darkCol||c.darkColU);const _dp=b64F32(c.dark);dg.setAttribute('position',new THREE.Float32BufferAttribute(_dp,3));let _col=_dc;if(c.darkColU&&_dc.length<9){_col=new Float32Array((_dp.length/3)*3);for(let _i=0;_i<_col.length;_i+=3){_col[_i]=_dc[0];_col[_i+1]=_dc[1];_col[_i+2]=_dc[2];}}dg.setAttribute('color',new THREE.Float32BufferAttribute(_col,3));/*v104*/
-    dg.computeVertexNormals();
+    const _dc=b64F32(c.darkCol||c.darkColU);const _dp=b64F32(c.dark);dg.setAttribute('position',new THREE.Float32BufferAttribute(_dp,3));let _col=_dc;if(c.darkColU&&_dc.length<9){_col=new Float32Array((_dp.length/3)*3);for(let _i=0;_i<_col.length;_i+=3){_col[_i]=_dc[0];_col[_i+1]=_dc[1];_col[_i+2]=_dc[2];}}if(_wm){ const _f2=fixWaterMesh(_dp,_col,50); dg.setAttribute('position',new THREE.Float32BufferAttribute(_f2.pos,3)); dg.setAttribute('color',new THREE.Float32BufferAttribute(_f2.col,3)); dg.setAttribute('normal',new THREE.Float32BufferAttribute(_f2.nor,3));
+        try{ const _r=WATER_MODEL_ROT[name]; if(_r&&(_r[0]||_r[1]||_r[2])){ if(_r[0]) dg.rotateX(_r[0]); if(_r[1]) dg.rotateY(_r[1]); if(_r[2]) dg.rotateZ(_r[2]); } }catch(e){} } // P5
+    else{ dg.setAttribute('color',new THREE.Float32BufferAttribute(_col,3));/*v104*/
+    dg.computeVertexNormals(); }
     pg.userData.shared=true; dg.userData.shared=true;
     const g={paint:pg,dark:dg};
     carGeoCache[name]=g; return g;
@@ -8491,14 +10173,16 @@ function buildDetailCarMeshes(name,paintHex){
     pm.userData.paint=true;
     const dm=new THREE.Mesh(g.dark,_wWater?waterDarkMat:detailDarkMat);
     pm.scale.setScalar(_wDS); dm.scale.setScalar(_wDS);
+    try{ if(_wWater&&(name==='ship'||name==='shipLow')){ const _wg=shipWinGeo(); if(_wg){ const _wm=new THREE.Mesh(_wg,shipWinMat()); _wm.userData.detail=true; pm.add(_wm); } } }catch(e){}/*v158*/
     pm.userData.detail=true; dm.userData.detail=true;
     return [pm,dm];
 }
-function isBodyMesh(o){ return o.isMesh&&(o.geometry===carBodyGeo||o.geometry===carDarkGeo||(o.userData&&o.userData.detail)); }
+function isBodyMesh(o){ return o.isMesh&&(o.geometry===carBodyGeo||o.geometry===carDarkGeo||(o.userData&&(o.userData.detail||o.userData.ped))); }
 function swapCarVisual(group,useDetail,modelName,paintHex){
     try{
         for(const ch of [...group.children]){ if(isBodyMesh(ch)) group.remove(ch); }
-        if(modelName==='heli'&&!useDetail&&MODELS.cars.heliLow) modelName='heliLow';if(modelName==='boat'&&!useDetail&&MODELS.cars.boatLow) modelName='boatLow';if(modelName==='ship'&&!useDetail&&MODELS.cars.shipLow) modelName='shipLow';/*v104*/ // v102: упрощенный вертолет
+        if(modelName&&typeof isPedModel==='function'&&isPedModel(modelName)){ try{ group.add(buildPedMesh(modelName)); }catch(e){} return; }/*v177*/
+        /*v161 heli stays heli on all qualities*/if(modelName==='boat'&&!useDetail&&MODELS.cars.boatLow) modelName='boatLow';if(modelName==='ship'&&!useDetail&&MODELS.cars.shipLow) modelName='shipLow';/*v104*/ // v102: упрощенный вертолет
         if((modelName==='heli'||modelName==='heliLow')&&MODELS.cars[modelName]&&MODELS.cars[modelName].rotor){ // v103: винт отдельно
             try{
                 const _rc=MODELS.cars[modelName];
@@ -8518,6 +10202,7 @@ function swapCarVisual(group,useDetail,modelName,paintHex){
         }
         if((useDetail||modelName==='heli'||modelName==='heliLow'||modelName==='boatLow'||modelName==='shipLow')&&modelName&&modelName!=='old'&&MODELS.cars[modelName]){/*v105*/
             for(const m of buildDetailCarMeshes(modelName,paintHex)) group.add(m);
+            if(modelName==='boat'||modelName==='boatLow'||modelName==='ship'||modelName==='shipLow'){group.rotation.x=0;group.rotation.z=0;}/*v156*/
         }else{
             group.add(new THREE.Mesh(carBodyGeo,new THREE.MeshLambertMaterial({color:paintHex})));
             group.add(new THREE.Mesh(carDarkGeo,carDarkMat));
@@ -8528,8 +10213,9 @@ function rebuildPlayerMesh(){
     try{
         let hex=window.__skinCur||0x1976d2;
         for(const ch of playerCar.children){ if(ch.isMesh&&(ch.geometry===carBodyGeo||(ch.userData&&ch.userData.paint))&&ch.material&&ch.material.color){ hex=ch.material.color.getHex(); break; } }
-        const _mc=(SAVE.inv.curCar&&SAVE.inv.curCar!=='old')?SAVE.inv.curCar:'coupe';
-        const useD=detailedModels&&MODELS.cars[_mc];
+        const _mc=(SAVE.inv.curCar&&SAVE.inv.curCar!=='old')?SAVE.inv.curCar:'run';
+        if(typeof isPedModel==='function'&&isPedModel(_mc)){ swapCarVisual(playerCar,false,_mc,hex); window.__skinCur=hex; return; }/*v177*/
+        const useD=!!MODELS.cars[_mc];/*v161 player always detailed*/
         swapCarVisual(playerCar,!!useD,(useD?_mc:(MODELS.cars[_mc]?_mc:'old')),hex); // v103: heliLow вместо old
         window.__skinCur=hex;
     }catch(e){}
@@ -8627,7 +10313,7 @@ window.__startGame=function(){ try{audioInit();}catch(e){}
         const de=document.documentElement;
         if(de.requestFullscreen&&!document.fullscreenElement){ const r=de.requestFullscreen(); if(r&&r.catch)r.catch(()=>{}); }
         if(screen.orientation&&screen.orientation.lock){ try{ const lr=screen.orientation.lock('landscape'); if(lr&&lr.catch)lr.catch(()=>{}); }catch(e){} }
-    }catch(e){} try{hideSettings();}catch(e){} try{window.__hit10=false; stopCountdown();}catch(e){} try{statDistrict();}catch(e){} _sg0(); try{var _gd=null;try{_gd=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){}if(!(_gd&&_gd!=='@coord')&&typeof applyCoordSpawn==='function')applyCoordSpawn();}catch(e){} paused=false; try{ setTimeout(function(){ try{var _gd=null;try{_gd=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){}if(!(_gd&&_gd!=='@coord')&&typeof applyCoordSpawn==='function')applyCoordSpawn();}catch(e){} },600); }catch(e){} /*v100*/
+    }catch(e){} try{hideSettings();}catch(e){} try{window.__hit10=false; stopCountdown();}catch(e){} try{statDistrict();}catch(e){} _sg0(); try{var _gd=null;try{_gd=(window.__startMode&&window.__startMode.type==='district'&&window.__startMode.district)?window.__startMode.district:((window.__startMode&&window.__startMode.type==='coord')?'@coord':((typeof window.__selDistrict!=='undefined'&&window.__selDistrict!==undefined)?window.__selDistrict:localStorage.getItem('cc_district')));}catch(e){}if(!(_gd&&_gd!=='@coord')&&typeof applyCoordSpawn==='function')applyCoordSpawn();}catch(e){} paused=false; /* P1: повторная посадка через 600 мс убрана */
     try{__spawnVerify();}catch(e){}
     try{writeSave();}catch(e){} }; /*v94*/
 
@@ -8671,18 +10357,18 @@ function achCheckpoint(){
 }
 function achLap(){ try{ curStats().laps++; checkAch(); writeSave(); }catch(e){} }
 const ACH=[
- {id:'cp1',st:'cp',tg:1,skin:'red',nm:{uk:'Перша мітка',en:'First mark',ru:'Первая метка'},ds:{uk:'Візьми перший чекпоінт',en:'Take the first checkpoint',ru:'Возьми первый чекпоинт'}},
- {id:'cp25',st:'cp',tg:25,nm:{uk:"Кур'єр",en:'Courier',ru:'Курьер'},ds:{uk:'25 чекпоінтів',en:'25 checkpoints',ru:'25 чекпоинтов'}},
- {id:'cp100',st:'cp',tg:100,nm:{uk:'Легенда доставки',en:'Delivery legend',ru:'Легенда доставки'},ds:{uk:'100 чекпоінтів',en:'100 checkpoints',ru:'100 чекпоинтов'}},
- {id:'lap1',st:'laps',tg:1,nm:{uk:'Перше коло',en:'First lap',ru:'Первый круг'},ds:{uk:'Заверши коло',en:'Finish a lap',ru:'Заверши круг'}},
- {id:'lap3',st:'laps',tg:3,nm:{uk:'Кільцевий',en:'Racer',ru:'Кольцевой'},ds:{uk:'3 кола',en:'3 laps',ru:'3 круга'}},
- {id:'speed200',st:'top',tg:55.6,nm:{uk:'200 км/год',en:'200 km/h',ru:'200 км/ч'},ds:{uk:'Розженись до 200',en:'Hit 200 km/h',ru:'Разгонись до 200'}},
- {id:'dist50',st:'dist',tg:50000,skin:'chrome',nm:{uk:'Марафон',en:'Marathon',ru:'Марафон'},ds:{uk:'Проїдь 50 км',en:'Drive 50 km',ru:'Проедь 50 км'}},
- {id:'stars10',st:'maxW',tg:10,nm:{uk:'Гроза міста',en:'Most Wanted',ru:'Гроза города'},ds:{uk:'10 зірок розшуку',en:'10 wanted stars',ru:'10 звёзд розыска'}},
- {id:'survivor',st:'esc10',tg:1,skin:'black',nm:{uk:'Невидимка',en:'Ghost',ru:'Невидимка'},ds:{uk:'Скинь погоню з 10 зірок до нуля',en:'Drop pursuit from 10 stars to zero',ru:'Сбрось погоню с 10 звёзд до нуля'}},
- {id:'explorer',st:'distr',tg:4,skin:'gold',nm:{uk:'Дослідник',en:'Explorer',ru:'Исследователь'},ds:{uk:'Стартуй в усіх районах',en:'Start in every district',ru:'Стартуй во всех районах'}},
- {id:'veteran',st:'time',tg:1800,nm:{uk:'Ветеран',en:'Veteran',ru:'Ветеран'},ds:{uk:'30 хвилин за кермом',en:'30 minutes driving',ru:'30 минут за рулём'}},
- {id:'scorer',st:'best',tg:8000,nm:{uk:'Рекордсмен',en:'Record',ru:'Рекордсмен'},ds:{uk:'Рахунок 8000 за заїзд',en:'Score 8000 in a run',ru:'Счёт 8000 за заезд'}}
+ {id:'cp1',st:'cp',tg:1,skin:'red',nm:{uk:'Перша мітка',en:'First mark',ru:'Первая метка',fr:'Première marque',de:'Erste Markierung',es:'Primera marca',it:'Primo segno',zh:'首个标记',ja:'最初のマーク',ar:'أول علامة',hi:'पहला निशान'},ds:{uk:'Візьми перший чекпоінт',en:'Take the first checkpoint',ru:'Возьми первый чекпоинт',fr:'Prends le premier checkpoint',de:'Nimm den ersten Checkpoint',es:'Toma el primer checkpoint',it:'Prendi il primo checkpoint',zh:'拿下第一个检查点',ja:'最初のチェックポイントを取れ',ar:'خذ أول نقطة تفتيش',hi:'पहला चेकपॉइंट लो'}},
+ {id:'cp25',st:'cp',tg:25,nm:{uk:"Кур'єр",en:'Courier',ru:'Курьер',fr:'Courrier',de:'Kurier',es:'Mensajero',it:'Corriere',zh:'快递员',ja:'配達人',ar:'ساعي',hi:'कूरियर'},ds:{uk:'25 чекпоінтів',en:'25 checkpoints',ru:'25 чекпоинтов',fr:'25 checkpoints',de:'25 Checkpoints',es:'25 checkpoints',it:'25 checkpoint',zh:'25个检查点',ja:'25チェックポイント',ar:'25 نقطة تفتيش',hi:'25 चेकपॉइंट'}},
+ {id:'cp100',st:'cp',tg:100,nm:{uk:'Легенда доставки',en:'Delivery legend',ru:'Легенда доставки',fr:'Légende de livraison',de:'Lieferlegende',es:'Leyenda del reparto',it:'Leggenda delle consegne',zh:'运送传奇',ja:'配送の伝説',ar:'أسطورة التوصيل',hi:'डिलीवरी लेजेंड'},ds:{uk:'100 чекпоінтів',en:'100 checkpoints',ru:'100 чекпоинтов',fr:'100 checkpoints',de:'100 Checkpoints',es:'100 checkpoints',it:'100 checkpoint',zh:'100个检查点',ja:'100チェックポイント',ar:'100 نقطة تفتيش',hi:'100 चेकपॉइंट'}},
+ {id:'lap1',st:'laps',tg:1,nm:{uk:'Перше коло',en:'First lap',ru:'Первый круг',fr:'Premier tour',de:'Erste Runde',es:'Primera vuelta',it:'Primo giro',zh:'首圈',ja:'初ラップ',ar:'أول لفة',hi:'पहला चक्कर'},ds:{uk:'Заверши коло',en:'Finish a lap',ru:'Заверши круг',fr:'Termine un tour',de:'Beende eine Runde',es:'Termina una vuelta',it:'Completa un giro',zh:'完成一圈',ja:'1周走れ',ar:'أنهِ لفة',hi:'एक चक्कर पूरा करो'}},
+ {id:'lap3',st:'laps',tg:3,nm:{uk:'Кільцевий',en:'Racer',ru:'Кольцевой',fr:'Pilote',de:'Rennfahrer',es:'Corredor',it:'Pilota',zh:'赛车手',ja:'レーサー',ar:'متسابق',hi:'रेसर'},ds:{uk:'3 кола',en:'3 laps',ru:'3 круга',fr:'3 tours',de:'3 Runden',es:'3 vueltas',it:'3 giri',zh:'3圈',ja:'3周',ar:'3 لفات',hi:'3 चक्कर'}},
+ {id:'speed200',st:'top',tg:55.6,nm:{uk:'200 км/год',en:'200 km/h',ru:'200 км/ч',fr:'200 km/h',de:'200 km/h',es:'200 km/h',it:'200 km/h',zh:'200公里/时',ja:'200km/h',ar:'200 كم/س',hi:'200 किमी/घं'},ds:{uk:'Розженись до 200',en:'Hit 200 km/h',ru:'Разгонись до 200',fr:'Atteins 200 km/h',de:'Erreiche 200 km/h',es:'Alcanza 200 km/h',it:'Raggiungi 200 km/h',zh:'达到200公里/时',ja:'200km/hを出せ',ar:'اصل إلى 200 كم/س',hi:'200 किमी/घं की स्पीड पकड़ो'}},
+ {id:'dist50',st:'dist',tg:50000,skin:'chrome',nm:{uk:'Марафон',en:'Marathon',ru:'Марафон',fr:'Marathon',de:'Marathon',es:'Maratón',it:'Maratona',zh:'马拉松',ja:'マラソン',ar:'ماراثون',hi:'मैराथन'},ds:{uk:'Проїдь 50 км',en:'Drive 50 km',ru:'Проедь 50 км',fr:'Parcours 50 km',de:'Fahre 50 km',es:'Conduce 50 km',it:'Guida per 50 km',zh:'行驶50公里',ja:'50km走れ',ar:'اقطع 50 كم',hi:'50 किमी चलो'}},
+ {id:'stars10',st:'maxW',tg:10,nm:{uk:'Гроза міста',en:'Most Wanted',ru:'Гроза города',fr:'Recherché',de:'Meistgesucht',es:'Buscado',it:'Ricercato',zh:'头号通缉',ja:'最重要指名手配',ar:'المطلوب الأول',hi:'मोस्ट वांटेड'},ds:{uk:'10 зірок розшуку',en:'10 wanted stars',ru:'10 звёзд розыска',fr:'10 étoiles de recherche',de:'10 Fahndungssterne',es:'10 estrellas de búsqueda',it:'10 stelle di ricerca',zh:'10颗通缉星',ja:'手配星10',ar:'10 نجوم بحث',hi:'10 तलाश सितारे'}},
+ {id:'survivor',st:'esc10',tg:1,skin:'black',nm:{uk:'Невидимка',en:'Ghost',ru:'Невидимка',fr:'Fantôme',de:'Geist',es:'Fantasma',it:'Fantasma',zh:'幽灵',ja:'ゴースト',ar:'شبح',hi:'भूत'},ds:{uk:'Скинь погоню з 10 зірок до нуля',en:'Drop pursuit from 10 stars to zero',ru:'Сбрось погоню с 10 звёзд до нуля',fr:'Passe de 10 étoiles à zéro',de:'Von 10 Sternen auf null',es:'De 10 estrellas a cero',it:'Da 10 stelle a zero',zh:'从10星摆脱追捕清零',ja:'星10からゼロへ逃げ切れ',ar:'من 10 نجوم إلى الصفر',hi:'10 सितारों से जीरो पर आओ'}},
+ {id:'explorer',st:'distr',tg:4,skin:'gold',nm:{uk:'Дослідник',en:'Explorer',ru:'Исследователь',fr:'Explorateur',de:'Forscher',es:'Explorador',it:'Esploratore',zh:'探险家',ja:'探検家',ar:'مستكشف',hi:'खोजी'},ds:{uk:'Стартуй в усіх районах',en:'Start in every district',ru:'Стартуй во всех районах',fr:'Démarre dans chaque quartier',de:'Starte in jedem Bezirk',es:'Empieza en cada distrito',it:'Parti da ogni quartiere',zh:'在每个区起步',ja:'全区でスタート',ar:'ابدأ في كل حي',hi:'हर जिले में शुरुआत करो'}},
+ {id:'veteran',st:'time',tg:1800,nm:{uk:'Ветеран',en:'Veteran',ru:'Ветеран',fr:'Vétéran',de:'Veteran',es:'Veterano',it:'Veterano',zh:'老手',ja:'ベテラン',ar:'مخضرم',hi:'अनुभवी'},ds:{uk:'30 хвилин за кермом',en:'30 minutes driving',ru:'30 минут за рулём',fr:'30 minutes de conduite',de:'30 Minuten Fahrt',es:'30 minutos conduciendo',it:'30 minuti di guida',zh:'驾驶30分钟',ja:'30分運転',ar:'30 دقيقة قيادة',hi:'30 मिनट ड्राइव'}},
+ {id:'scorer',st:'best',tg:8000,nm:{uk:'Рекордсмен',en:'Record',ru:'Рекордсмен',fr:'Record',de:'Rekord',es:'Récord',it:'Record',zh:'纪录',ja:'記録',ar:'رقم قياسي',hi:'रिकॉर्ड'},ds:{uk:'Рахунок 8000 за заїзд',en:'Score 8000 in a run',ru:'Счёт 8000 за заезд',fr:'8000 points en une course',de:'8000 Punkte in einer Fahrt',es:'8000 puntos en una carrera',it:'8000 punti in una corsa',zh:'单局8000分',ja:'1走行で8000点',ar:'8000 نقطة في جولة',hi:'एक रेस में 8000 स्कोर'}}
 ];
 function achVal(a){ const v=curStats()[a.st]; return Array.isArray(v)?v.length:(v||0); }
 function checkAch(){
@@ -8702,6 +10388,13 @@ function checkAch(){
         writeSave();
     }catch(e){}
 }
+function achFillColor(pc){
+  try{
+    var t=Math.max(0,Math.min(100,+pc||0))/100;
+    var r=Math.round(43+(245-43)*t), g=Math.round(94+(185-94)*t), b2=Math.round(255+(66-255)*t);
+    return 'rgb('+r+','+g+','+b2+')';
+  }catch(e){ return '#2b5eff'; }
+}/*v170 bars: level color blue->yellow*/
 function renderAch(){
     const el=document.getElementById('achTable');
     if(!el) return;
@@ -8712,13 +10405,15 @@ function renderAch(){
         const pc=Math.min(100,Math.round(v/a.tg*100));
         const vv=a.st==='dist'?Math.round(v/1000)+' km':(a.st==='time'?Math.round(v/60)+' min':Math.round(v*10)/10);
         h+='<div style="margin:6px 0;font-size:13px;"><div>'+(done?'★ ':'')+'<b>'+(a.nm[L]||a.nm.en||a.nm.uk||'')+'</b> <span style="color:#9fd0ff">'+vv+'/'+a.tg+'</span><br><span style="color:#bbb">'+(a.ds[L]||a.ds.en||a.ds.uk||'')+'</span></div>'+
-        '<div style="height:8px;background:#222;border-radius:4px;margin-top:3px;"><div style="height:100%;width:'+pc+'%;border-radius:4px;background:linear-gradient(90deg,#2b5eff,#39ff6a);"></div></div></div>';
+        '<div style="height:8px;background:#1c2540;border-radius:4px;margin-top:3px;"><div style="height:100%;width:'+pc+'%;border-radius:4px;background:'+achFillColor(pc)+';box-shadow:inset 0 1px 0 rgba(255,255,255,.35);"></div></div></div>';
     }
     el.innerHTML=h;
 }
 function exportSave(){
     try{
+        var _ec=null; try{ if(window.__streetCar&&SAVE&&SAVE.inv){ _ec=SAVE.inv.curCar; SAVE.inv.curCar='run'; } }catch(e){}
         const blob=new Blob([JSON.stringify(SAVE)],{type:'application/json'});
+        try{ if(_ec!==null) SAVE.inv.curCar=_ec; }catch(e){}
         const a=document.createElement('a');
         a.href=URL.createObjectURL(blob); a.download='carchase-save.json'; a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),2000);
@@ -8781,10 +10476,123 @@ window.__gameReady=true;
 { const _sb=document.getElementById('startBtn'); if(_sb){ _sb.disabled=false; _sb.textContent=t('play'); } const _lt=document.getElementById('loadtxt'); if(_lt) _lt.textContent=t('ready'); const _lb=document.getElementById('loadbar'); if(_lb) _lb.style.width='100%'; }
 
 // ================= SAVE =================
+/*v177 PROG ladder + pedestrian. ASCII only.*/
+var PROG_ORDER=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25];
+var PROG4=['\u041a\u0438\u0457\u0432\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d','\u041f\u0435\u0440\u0435\u0441\u0438\u043f\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d','\u041f\u0440\u0438\u043c\u043e\u0440\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d','\u0425\u0430\u0434\u0436\u0438\u0431\u0435\u0439\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d'];
+var PROG_CP_NEED=10;
+var PED_MS=['run','rollers','scoot30','bicyc40','scoot50'];
+function progDef(){ return {g:0,d:{},allOdesa:false,bonusPct:0}; }
+function progDist(n){ try{ if(!SAVE||!SAVE.prog) return null; if(!SAVE.prog.d) SAVE.prog.d={}; if(!SAVE.prog.d[n]) SAVE.prog.d[n]={s:0,cp:0}; return SAVE.prog.d[n]; }catch(e){ return null; } }
+function rosterIdxOf(m){ try{ var r=VEH_ROSTER(); for(var i=0;i<r.length;i++){ if(r[i].m===m) return i; } }catch(e){} return -1; }
+function progVehStage(){ try{ var m=SAVE&&SAVE.inv&&SAVE.inv.curCar; var ri=rosterIdxOf(m); if(ri<0){ if(m==='old') return 5; return -1; } return PROG_ORDER.indexOf(ri); }catch(e){ return -1; } }
+function stageMps(si){ try{ var r=VEH_ROSTER(); var ri=PROG_ORDER[si]; if(ri===undefined) return 0; return r[ri].speed/3.6; }catch(e){ return 0; } }
+function isPedModel(m){ try{ return PED_MS.indexOf(m)>=0; }catch(e){ return false; } }
+function pedKillMode(){ try{ var m=SAVE&&SAVE.inv&&SAVE.inv.curCar; if(!isPedModel(m)) return false; var r=VEH_ROSTER(); for(var i=0;i<r.length;i++){ if(r[i].m===m) return r[i].speed<=40; } return false; }catch(e){ return false; } }
+var _capC={k:'',v:0};
+function progCapMps(){ try{ var x=playerCar.position.x,z=playerCar.position.z; var k=Math.round(x/50)+':'+Math.round(z/50); if(k===_capC.k) return _capC.v; var dn=districtAt(x,z); var dd=progDist(dn); var v=1e9; if(dd) v=stageMps(Math.max(0,Math.min(dd.s,PROG_ORDER.length-1))); _capC={k:k,v:v}; return v; }catch(e){ return 1e9; } }
+function progEffTopMps(fb){ try{ var t=Math.min((+fb||0),progCapMps()); var b=1+((SAVE&&SAVE.prog&&SAVE.prog.bonusPct||0)/100); return t*b; }catch(e){ return fb; } }
+function progIsUnlockedM(m){ try{ var ri=rosterIdxOf(m); if(ri<0) return m==='old'; var si=PROG_ORDER.indexOf(ri); if(si<0) return true; var g=(SAVE&&SAVE.prog&&typeof SAVE.prog.g==='number')?SAVE.prog.g:99; return si<=g; }catch(e){ return true; } }
+function progApplyVehicle(){ try{ var g=(SAVE&&SAVE.prog&&typeof SAVE.prog.g==='number')?SAVE.prog.g:0; var ri=PROG_ORDER[Math.max(0,Math.min(g,PROG_ORDER.length-1))]; var m=VEH_ROSTER()[ri].m||'run'; SAVE.inv.curCar=m; window.__streetCar=false; try{ playerSpeed=0; }catch(e){} try{ if(typeof releaseTaken==='function') releaseTaken(); }catch(e){} writeSave(); rebuildPlayerMesh(); if(typeof renderGarage==='function') renderGarage(); }catch(e){} }
+function progDemoteAtPlayer(){ try{ var dn=districtAt(playerCar.position.x,playerCar.position.z); var p=SAVE&&SAVE.prog; if(p){ p.g=Math.max(0,(p.g||0)-1); var dd=progDist(dn); if(dd){ dd.s=Math.max(0,(dd.s||0)-1); dd.cp=0; } writeSave(); } }catch(e){} }
+function progOnCheckpointAt(x,z){ try{ if(!SAVE||!SAVE.prog) return; var dn=districtAt(x,z); var dd=progDist(dn); if(!dd) return; var vs=progVehStage(); if(vs<0||vs!==dd.s) return; dd.cp=(dd.cp||0)+1; if(dd.cp>=PROG_CP_NEED){ dd.cp=0; var mx=PROG_ORDER.length-1; dd.s=Math.min(mx,dd.s+1); if(dd.s>SAVE.prog.g) SAVE.prog.g=dd.s; var all=true; for(var i=0;i<PROG4.length;i++){ var q=progDist(PROG4[i]); if(!q||q.s<mx){ all=false; break; } } if(all&&!SAVE.prog.allOdesa){ SAVE.prog.allOdesa=true; try{ showToast('ALL ODESA MAP','good'); }catch(e){} } writeSave(); progApplyVehicle(); try{ showToast('LEVEL UP','good'); }catch(e){} } else { writeSave(); } }catch(e){} }
+function progOnLap(){ try{ if(SAVE&&SAVE.prog&&SAVE.prog.allOdesa){ SAVE.prog.bonusPct=Math.min(200,(SAVE.prog.bonusPct||0)+5); writeSave(); } }catch(e){} }
+function progRedeem(code){ try{ if(code==='OPEN-ALL'){ var mx=PROG_ORDER.length-1; SAVE.prog.g=mx; for(var i=0;i<PROG4.length;i++){ SAVE.prog.d[PROG4[i]]={s:mx,cp:0}; } SAVE.prog.allOdesa=true; writeSave(); progApplyVehicle(); try{ showToast('ALL OPEN','good'); }catch(e){} return true; } if(code==='RESET'){ SAVE.prog=progDef(); writeSave(); progApplyVehicle(); try{ showToast('RESET','good'); }catch(e){} return true; } if(code.indexOf('OPEN-')===0){ var sp=parseInt(code.slice(5),10); if(isFinite(sp)){ var rs=VEH_ROSTER(); for(var k=0;k<rs.length;k++){ if(rs[k].speed===sp){ var si=PROG_ORDER.indexOf(k); if(si>=0){ if(si>SAVE.prog.g) SAVE.prog.g=si; var dn2=''; try{ dn2=districtAt(playerCar.position.x,playerCar.position.z); }catch(e){} var dd2=progDist(dn2); if(dd2&&si>dd2.s){ dd2.s=si; dd2.cp=0; } writeSave(); progApplyVehicle(); try{ showToast('OPEN '+sp,'good'); }catch(e){} return true; } } } } return false; } }catch(e){} return false; }
+function pedSidewalkAdjust(){ try{ if(typeof pedKillMode==='function'){ if(!pedKillMode()) return; } else return; var x=playerCar.position.x,z=playerCar.position.z; try{ if((typeof isOnRoad==='function')&&!isOnRoad(x,z)&&(typeof pedSidewalkFree==='function')&&pedSidewalkFree(x,z)) return; }catch(e){} var pr=null; try{ pr=nearestRoadProject(x,z); }catch(e){} if(!pr||!pr.street||pr.street.bridge) return; var p0=null; try{ p0=samplePath(pr.street.path,pr.s,false); }catch(e){} if(!p0) return; var w=pr.street.width||6; var offs=[w/2+1.8,w/2+3.4,w/2+5.2]; var bx=0,bz=0,bc=0.5; for(var o=0;o<offs.length;o++){ for(var s=-1;s<=1;s+=2){ var nx=p0.x+(-p0.tz)*s*offs[o],nz=p0.z+p0.tx*s*offs[o]; var cl=-1; try{ cl=roadClearance(nx,nz); }catch(e){} if(cl>bc&&pedSidewalkFree(nx,nz)){ bx=nx; bz=nz; bc=cl; } } } if(bc>0.5){ var y=playerCar.position.y; try{ y=getRoadY(bx,bz); }catch(e){} playerCar.position.set(bx,y,bz); return; } for(var o2=0;o2<offs.length;o2++){ for(var s2=-1;s2<=1;s2+=2){ var fx2=p0.x+(-p0.tz)*s2*offs[o2],fz2=p0.z+p0.tx*s2*offs[o2]; if(pedSidewalkFree(fx2,fz2)){ var y2=playerCar.position.y; try{ y2=getRoadY(fx2,fz2); }catch(e){} playerCar.position.set(fx2,y2,fz2); return; } } } }catch(e){} }/*v181*/
+function progTopHi(){ try{ var fb=(typeof modelTopSpeed==='function'&&modelTopSpeed(SAVE&&SAVE.inv&&SAVE.inv.curCar))||P_FWDMAX; if(window.__streetCar) return fb; if(typeof progEffTopMps==='function') return progEffTopMps(fb); return fb; }catch(e){ return 60; } }
+function progTopLo(){ try{ return -progTopHi(); }catch(e){ return -60; } }
+function reposeRec(rec){ try{ if(rec.street){ moverPose(rec,0); } else { var sc=rec.detail?0.67:1; _pkE.set(rec.pitch||0,rec.facing||0,0,'YXZ'); _pkQ.setFromEuler(_pkE); _pkP.set(rec.x,rec.y,rec.z); _pkS.set(sc,sc,sc); _pkM.compose(_pkP,_pkQ,_pkS); rec.bodyIM.setMatrixAt(rec.iid,_pkM); rec.darkIM.setMatrixAt(rec.iid,_pkM); } rec.bodyIM.instanceMatrix.needsUpdate=true; rec.darkIM.instanceMatrix.needsUpdate=true; }catch(e){} }
+function releaseTaken(){ try{ var t=window.__taken; if(!t) return; window.__taken=null; if(t.kind==='rec'&&t.rec){ try{ t.rec.taken=false; }catch(e){} try{ reposeRec(t.rec); }catch(e){} } else if((t.kind==='traf'||t.kind==='pol')&&t.car){ try{ if(t.car.userData) t.car.userData.taken=false; }catch(e){} try{ if(t.pp) t.pp.taken=false; }catch(e){} try{ t.car.visible=true; }catch(e){} } }catch(e){} }
+function restoreTakenAt(x,z,yaw){ try{ var t=window.__taken; if(!t) return; window.__taken=null;
+if(t.kind==='rec'){ var rec=t.rec; if(!rec||!rec.bodyIM) return;
+var home=null; try{ var ha=moversByChunk.get(rec.ck); if(ha&&ha.indexOf(rec)>=0) home=ha; }catch(e){}
+try{ if(!home){ var hb=parkedByChunk.get(rec.ck); if(hb&&hb.indexOf(rec)>=0) home=hb; } }catch(e){}
+if(!home) return;
+try{ var _ix=home.indexOf(rec); if(_ix>=0) home.splice(_ix,1); }catch(e){}
+var onRoad=false; try{ onRoad=(typeof isOnRoad==='function')?isOnRoad(x,z):false; }catch(e){}
+if(onRoad){ var pr=null; try{ pr=nearestRoadProject(x,z); }catch(e){}
+if(pr&&pr.street&&!pr.street.bridge){ var p0=null; try{ p0=samplePath(pr.street.path,pr.s,false); }catch(e){}
+var dir=1; try{ if(!pr.street.oneWay&&p0){ var hx=Math.sin(yaw),hz=Math.cos(yaw); dir=(p0.tx*hx+p0.tz*hz)>=0?1:-1; } }catch(e){}
+var mag=0; try{ mag=laneOffsetMagnitude(pr.street)*dir; }catch(e){}
+var lx=p0?p0.x+(-p0.tz)*mag:x,lz=p0?p0.z+p0.tx*mag:z;
+var ck=chunkKeyOf(chunkOf(lx,lz)); var marr=null; try{ marr=moversByChunk.get(ck); if(!marr){ marr=[]; moversByChunk.set(ck,marr); } }catch(e){}
+rec.street=pr.street; rec.s=pr.s; rec.dir=dir; rec.ox=0; rec.oz=0; rec.x=lx; rec.z=lz; rec.ck=ck; rec.waitT=0; rec.taken=false;
+try{ rec.y=computeDrivingY(lx,lz,yaw); }catch(e){}
+try{ if(marr) marr.push(rec); }catch(e){} try{ moverPose(rec,0); }catch(e){}
+try{ rec.bodyIM.instanceMatrix.needsUpdate=true; rec.darkIM.instanceMatrix.needsUpdate=true; }catch(e){} return; } }
+var ck2=chunkKeyOf(chunkOf(x,z)); var parr=null; try{ parr=parkedByChunk.get(ck2); if(!parr){ parr=[]; parkedByChunk.set(ck2,parr); } }catch(e){}
+rec.street=null; rec.x=x; rec.z=z; rec.ck=ck2; rec.facing=yaw; rec.pitch=0; rec.taken=false; rec.left=true;
+try{ rec.y=getRoadY(x,z); }catch(e){} try{ if(parr) parr.push(rec); }catch(e){} try{ reposeRec(rec); }catch(e){} return; }
+if(t.kind==='traf'||t.kind==='pol'){ var car=t.car; if(!car) return;
+var onR=false; try{ onR=(typeof isOnRoad==='function')?isOnRoad(x,z):false; }catch(e){}
+try{ car.position.set(x,car.position.y,z); }catch(e){} try{ car.rotation.y=yaw; }catch(e){} try{ car.visible=true; }catch(e){}
+if(onR){ try{ if(car.userData) car.userData.taken=false; }catch(e){} try{ if(t.pp) t.pp.taken=false; }catch(e){}
+var q=null; try{ q=nearestRoadProject(x,z); }catch(e){}
+if(q&&q.street){ try{ if(car.userData){ car.userData.street=q.street; car.userData.s=q.s; if(q.street.oneWay) car.userData.direction=1; } }catch(e){} }
+} else { try{ if(car.userData) car.userData.taken=true; }catch(e){} try{ if(t.pp) t.pp.taken=true; }catch(e){} } return; }
+}catch(e){} }
+function pedSidewalkFree(nx,nz){ try{ if(circleHitsBuilding({x:nx,z:nz},1.0)) return false; }catch(e){ return false; }
+try{ if(bridgeHeadroom(nx,nz)<2.6) return false; }catch(e){}
+try{ if(stairBlockAt(nx,nz)) return false; }catch(e){}
+try{ if(onRails(nx,nz,1.5)) return false; }catch(e){}
+try{ if(stopBlockedAt(nx,nz,2.1)) return false; }catch(e){}
+try{ if(signNear(nx,nz,2.0)) return false; }catch(e){}
+try{ if((typeof isOnRoad==='function')&&isOnRoad(nx,nz)) return false; }catch(e){}
+try{ for(var i=0;i<trafficCars.length;i++){ var cf=trafficCars[i]; var dx=cf.position.x-nx,dz=cf.position.z-nz; if(dx*dx+dz*dz<4.84) return false; } }catch(e){}
+try{ if(typeof policeCars!=='undefined'){ for(var j=0;j<policeCars.length;j++){ var pp=policeCars[j]; var cc=(pp&&pp.car)||pp; if(!cc||!cc.position) continue; var ex=cc.position.x-nx,ez=cc.position.z-nz; if(ex*ex+ez*ez<4.84) return false; } } }catch(e){}
+try{ var ckf=chunkOf(nx,nz); for(var ax=-1;ax<=1;ax++) for(var az=-1;az<=1;az++){ var kk=chunkKeyOf(ckf[0]+ax,ckf[1]+az); var pa=parkedByChunk.get(kk); if(pa){ for(var pi=0;pi<pa.length;pi++){ var qx=pa[pi].x-nx,qz=pa[pi].z-nz; if(qx*qx+qz*qz<4.84) return false; } } var ma=moversByChunk.get(kk); if(ma){ for(var mq=0;mq<ma.length;mq++){ var wx=ma[mq].x-nx,wz=ma[mq].z-nz; if(wx*wx+wz*wz<4.84) return false; } } } }catch(e){}
+return true; }
+/*v181*/
+var _gsM=null;
+function gsM(){ if(!_gsM){ try{ _gsM=new THREE.Matrix4(); }catch(e){ return null; } } return _gsM; }
+function instXZ(im,iid){ try{ if(!im||!im.instanceMatrix||iid===undefined||iid<0||iid>=im.count) return null; var m=gsM(); if(!m) return null; im.getMatrixAt(iid,m); return [m.elements[12],m.elements[13],m.elements[14]]; }catch(e){ return null; } }
+function ghostSweep(){ try{ if(typeof playerCar==='undefined'||!playerCar) return; var px=playerCar.position.x,pz=playerCar.position.z; var pools=new Map();
+function reg(rec){ try{ if(!rec||!rec.bodyIM||rec.iid===undefined||rec.iid<0) return; var im=rec.bodyIM; var e=pools.get(im); if(!e){ e={dark:rec.darkIM,ids:{},n:im.count||0}; pools.set(im,e); } if(rec.darkIM) e.dark=rec.darkIM; e.ids[rec.iid]=1; }catch(e){} }
+var pc=chunkOf(px,pz); for(var ax=-1;ax<=1;ax++) for(var az=-1;az<=1;az++){ var k=chunkKeyOf(pc[0]+ax,pc[1]+az); var pa=null,mr=null; try{ pa=parkedByChunk.get(k); }catch(e){} try{ mr=moversByChunk.get(k); }catch(e){} if(pa) for(var i=0;i<pa.length;i++) reg(pa[i]); if(mr) for(var j=0;j<mr.length;j++) reg(mr[j]); }
+pools.forEach(function(e,im){ try{ for(var k2=0;k2<e.n;k2++){ if(!e.ids[k2]){ try{ hideInstance(im,e.dark||im,k2); }catch(e2){} } } }catch(e){} });
+}catch(e){} }
+/*v184*/
+function vehStill(idx,x,z,isPol){ try{ var s=window.__still; if(!s) return false; var p=isPol?s._pol[idx]:s[idx]; if(!p) return false; var dx=x-p[0],dz=z-p[1]; return dx*dx+dz*dz<1.44; }catch(e){ return false; } }
+function takeHexOf(t){ try{ if(!t) return null;
+if(t.kind==='rec'&&t.rec){ var r=t.rec;
+try{ if(r.bodyIM&&r.bodyIM.instanceColor){ var cc=new THREE.Color(); r.bodyIM.getColorAt(r.iid,cc); return cc.getHex(); } }catch(e){}
+try{ if(r.bodyIM&&r.bodyIM.material&&r.bodyIM.material.color&&r.bodyIM.material.color.getHex) return r.bodyIM.material.color.getHex(); }catch(e){}
+return null; }
+var car=(t.kind==='pol')?((t.pp&&t.pp.car)||t.car):t.car;
+if(car){ var hx=null; try{ car.traverse(function(o){ try{ if(hx===null&&o.isMesh&&o.material&&o.material.color&&((o.userData&&o.userData.paint)||(typeof carBodyGeo!=='undefined'&&o.geometry===carBodyGeo))) hx=o.material.color.getHex(); }catch(e){} }); }catch(e){} return hx; }
+}catch(e){} return null; }
+function paintPlayerHex(hex){ try{ playerCar.traverse(function(o){ try{ if(o.isMesh&&o.material&&o.material.color&&((o.userData&&o.userData.paint)||(typeof carBodyGeo!=='undefined'&&o.geometry===carBodyGeo))) o.material.color.setHex(hex); }catch(e){} }); }catch(e){} }
+/*v183*/
+function roadEnter(model,x,y,z,lbl){ try{ window.__streetCar=true; try{ window.__lastCar={model:model,x:x,y:y,z:z}; }catch(e){} SAVE.inv.curCar=model; try{ playerSpeed=0; }catch(e){} try{ window.__ride=null; playerCar.visible=true; }catch(e){} try{ if(window.__taken&&typeof window.__taken.hy==='number') playerCar.rotation.y=window.__taken.hy; }catch(e){} playerCar.position.set(x,y,z); writeSave(); rebuildPlayerMesh(); try{ for(var _ri=playerCar.children.length-1;_ri>=0;_ri--){ var _rch=playerCar.children[_ri]; if(_rch&&_rch.userData&&_rch.userData.runner) playerCar.remove(_rch); } }catch(e){} try{ var _th=(typeof takeHexOf==='function')?takeHexOf(window.__taken):null; if(_th!==null&&_th!==undefined&&typeof paintPlayerHex==='function') paintPlayerHex(_th); }catch(e){}/*v182*//*v183*/ if(typeof renderGarage==='function') renderGarage(); try{ showToast('ENTERED '+lbl,'good'); }catch(e){} }catch(e){} }
+function pedExitToFoot(){ try{ var yaw=playerCar.rotation.y,fx=Math.sin(yaw),fz=Math.cos(yaw); var px=playerCar.position.x,pz=playerCar.position.z; var opts=[[px+fz*1.6,pz-fx*1.6],[px-fz*1.6,pz+fx*1.6],[px-fx*2,pz-fz*2]]; var door=null; for(var i=0;i<opts.length;i++){ var nx=opts[i][0],nz=opts[i][1]; var bad=false; try{ if(circleHitsBuilding({x:nx,z:nz},1.0)) bad=true; }catch(e){ bad=true; } if(!bad){ door=[nx,nz]; break; } } try{ if(typeof restoreTakenAt==='function') restoreTakenAt(px,pz,yaw); }catch(e){} try{ window.__lastCar={model:(SAVE&&SAVE.inv&&SAVE.inv.curCar)||'mobil',x:px,y:playerCar.position.y,z:pz}; }catch(e){}/*v182*/ if(door){ var yy=playerCar.position.y; try{ yy=getRoadY(door[0],door[1]); }catch(e){} playerCar.position.set(door[0],yy,door[1]); } window.__streetCar=false; SAVE.inv.curCar='run'; try{ playerSpeed=0; }catch(e){} writeSave(); rebuildPlayerMesh(); if(typeof renderGarage==='function') renderGarage(); try{ showToast('ON FOOT','good'); }catch(e){} }catch(e){} }
+function railBoard(rv,ui){ try{ window.__ride={rv:rv,ui:ui||0}; try{ playerCar.visible=false; }catch(e){} try{ playerSpeed=0; }catch(e){} try{ showToast(rv&&rv.kind==='train'?'TRAIN RIDE':'TRAM RIDE','good'); }catch(e){} }catch(e){} }
+function railRideTick(dt){ try{ var r=window.__ride; if(!r) return false; var rv=r.rv; if(!rv||!rv.units||typeof railVehicles==='undefined'||railVehicles.indexOf(rv)<0){ window.__ride=null; try{ playerCar.visible=true; }catch(e){} return false; } var un=rv.units[Math.max(0,Math.min(r.ui||0,rv.units.length-1))]; if(!un||un.x===undefined) return false; try{ playerCar.position.set(un.x,(un.y||0)+0.5,un.z); }catch(e){} try{ if(un.yaw!==undefined) playerCar.rotation.y=un.yaw; }catch(e){} try{ playerSpeed=0; }catch(e){} return true; }catch(e){ return false; } }
+function railTryAlight(){ try{ var r=window.__ride; if(!r) return; var rv=r.rv; if(!rv||!((rv.dwell||0)>0)){ try{ showToast('WAIT FOR STOP','bad'); }catch(e){} return; } var un=rv.units[Math.max(0,Math.min(r.ui||0,rv.units.length-1))]; window.__ride=null; try{ playerCar.visible=true; }catch(e){} if(un&&un.x!==undefined){ var nx=un.x+2,nz=un.z; var bad=false; try{ if(circleHitsBuilding({x:nx,z:nz},1.0)) bad=true; }catch(e){ bad=true; } if(bad) nx=un.x-2; try{ playerCar.position.set(nx,(un.y||0)+0.5,nz); }catch(e){} } SAVE.inv.curCar='run'; try{ playerSpeed=0; }catch(e){} writeSave(); rebuildPlayerMesh(); if(typeof renderGarage==='function') renderGarage(); try{ showToast('ON FOOT','good'); }catch(e){} }catch(e){} }
+function tryEnterExit(){ try{ var now=performance.now(); if(window.__eeT&&now-window.__eeT<600) return; window.__eeT=now; try{ if(typeof ghostSweep==='function') ghostSweep(); }catch(e){} if(window.__ride){ railTryAlight(); return; } var sp=Math.abs(typeof playerSpeed!=='undefined'?playerSpeed:0); var cur=(typeof SAVE!=='undefined'&&SAVE&&SAVE.inv&&SAVE.inv.curCar)||'old'; var foot=false; try{ foot=(typeof isPedModel==='function'&&isPedModel(cur)); }catch(e){} if(!foot&&sp>0.5){ try{ showToast('STOP FIRST','bad'); }catch(e){} return; } if(!foot){ pedExitToFoot(); return; } var px=playerCar.position.x,pz=playerCar.position.z; var rRv=null,rUi=0,rBd=3.0; try{ if(typeof railVehicles!=='undefined'){ for(var i=0;i<railVehicles.length;i++){ var rv=railVehicles[i]; if(!rv||!rv.units) continue; for(var u=0;u<rv.units.length;u++){ var un=rv.units[u]; if(!un||un.x===undefined) continue; var dx=un.x-px,dz=un.z-pz; var q=Math.sqrt(dx*dx+dz*dz); if(q<rBd){ rBd=q; rRv=rv; rUi=u; } } } } }catch(e){} var vModel=null,vX=0,vY=0,vZ=0,vBd=4.0,vLbl='',vArr=null,vIx=-1,vMv=null,vMvi=-1,vTi=-1,vPol=-1; try{ var pc=chunkOf(px,pz); for(var ax=-1;ax<=1;ax++) for(var az=-1;az<=1;az++){ var arr=parkedByChunk.get(chunkKeyOf(pc[0]+ax,pc[1]+az)); if(!arr) continue; for(var pi=0;pi<arr.length;pi++){ var c=arr[pi]; if(c.taken) continue; var _vx=c.x,_vy=c.y,_vz=c.z; try{ var _iv=instXZ(c.bodyIM,c.iid); if(_iv){ _vx=_iv[0]; _vy=_iv[1]; _vz=_iv[2]; } }catch(e){} var ddx=_vx-px,ddz=_vz-pz; var qq=Math.sqrt(ddx*ddx+ddz*ddz); if(qq<vBd){ vBd=qq; vModel=c.model||'mobil'; vX=_vx; vY=_vy; vZ=_vz; vLbl='PARKED'; vArr=arr; vIx=pi; vMv=null; vTi=-1; vPol=-1; } } } }catch(e){}
+    try{ var mc=chunkOf(px,pz); for(var mx=-1;mx<=1;mx++) for(var mz=-1;mz<=1;mz++){ var mrecs=moversByChunk.get(chunkKeyOf(mc[0]+mx,mc[1]+mz)); if(!mrecs) continue; for(var mi2=0;mi2<mrecs.length;mi2++){ var mr=mrecs[mi2]; if(mr.taken) continue; if((mr.waitT||0)<1) continue; var _wx=mr.x,_wy=mr.y,_wz=mr.z; try{ var _iw=instXZ(mr.bodyIM,mr.iid); if(_iw){ _wx=_iw[0]; _wy=_iw[1]; _wz=_iw[2]; } }catch(e){} var mdx=_wx-px,mdz=_wz-pz; var mq=Math.sqrt(mdx*mdx+mdz*mdz); if(mq<vBd){ vBd=mq; vModel=mr.model||'mobil'; vX=_wx; vY=_wy; vZ=_wz; vLbl='MOVER'; vMv=mrecs; vMvi=mi2; vArr=null; vTi=-1; vPol=-1; } } } }catch(e){}/*v180*/
+    try{ for(var ti=0;ti<trafficCars.length;ti++){ var tc=trafficCars[ti]; var tdx=tc.position.x-px,tdz=tc.position.z-pz; var tq=Math.sqrt(tdx*tdx+tdz*tdz); if(tq<vBd&&!tc.userData.taken&&vehStill(ti,tc.position.x,tc.position.z,false)){ vBd=tq; vModel=tc.userData.model||'mobil'; vX=tc.position.x; vY=tc.position.y; vZ=tc.position.z; vLbl='CAR'; vTi=ti; vArr=null; vMv=null; vPol=-1; } } }catch(e){} try{ if(typeof policeCars!=='undefined'){ for(var pj=0;pj<policeCars.length;pj++){ var pp=policeCars[pj]; var cc=(pp&&pp.car)||pp; if(!cc||!cc.position) continue; var pdx=cc.position.x-px,pdz=cc.position.z-pz; var pq=Math.sqrt(pdx*pdx+pdz*pdz); if(pq<vBd&&!pp.taken&&policeCars.length>1&&vehStill(pj,cc.position.x,cc.position.z,true)){ vBd=pq; vModel='police'; vX=cc.position.x; vY=cc.position.y; vZ=cc.position.z; vLbl='POLICE'; vPol=pj; vArr=null; vMv=null; vTi=-1; } } } }catch(e){} if(rRv&&(!vModel||rBd<=vBd)){ railBoard(rRv,rUi); return; } if(vModel){ try{ if(vArr&&vIx>=0&&vArr[vIx]){ var _vr=vArr[vIx]; try{ _vr.taken=true; _vr.waitT=0; _vr.x=999999; _vr.z=999999; }catch(e){} try{ hideInstance(_vr.bodyIM,_vr.darkIM,_vr.iid); }catch(e){} window.__taken={kind:'rec',rec:_vr,hy:((_vr.facing===undefined)?0:_vr.facing)}; } else if(vMv&&vMvi>=0&&vMv[vMvi]){ var _mr2=vMv[vMvi]; try{ _mr2.taken=true; _mr2.waitT=0; _mr2.x=999999; _mr2.z=999999; }catch(e){} try{ hideInstance(_mr2.bodyIM,_mr2.darkIM,_mr2.iid); }catch(e){} window.__taken={kind:'rec',rec:_mr2,hy:(function(){ try{ var _p0=samplePath(_mr2.street.path,Math.max(0,Math.min(_mr2.street.path.total,_mr2.s)),false); return Math.atan2(_p0.tx*(_mr2.dir||1),_p0.tz*(_mr2.dir||1)); }catch(e){ return 0; } })()}; } else if(vTi>=0&&trafficCars[vTi]){ var _tc2=trafficCars[vTi]; try{ _tc2.userData.taken=true; }catch(e){} try{ _tc2.position.set(0,-100,0); }catch(e){} try{ _tc2.visible=false; }catch(e){} window.__taken={kind:'traf',car:_tc2,hy:((_tc2&&_tc2.rotation&&typeof _tc2.rotation.y==='number')?_tc2.rotation.y:0)}; } else if(vPol>=0&&policeCars[vPol]){ var _pp2=policeCars[vPol]; try{ _pp2.taken=true; }catch(e){} var _cc2=(_pp2&&_pp2.car)||_pp2; try{ if(_cc2&&_cc2.userData) _cc2.userData.taken=true; }catch(e){} try{ if(_cc2&&_cc2.position) _cc2.position.set(0,-100,0); }catch(e){} try{ if(_cc2) _cc2.visible=false; }catch(e){} window.__taken={kind:'pol',pp:_pp2,car:_cc2,hy:((_cc2&&_cc2.rotation&&typeof _cc2.rotation.y==='number')?_cc2.rotation.y:0)}; } }catch(e){} roadEnter(vModel,vX,vY,vZ,vLbl); return; } if(rRv){ railBoard(rRv,rUi); return; } try{ var _lc=window.__lastCar; if(_lc&&foot){ var _ldx=_lc.x-px,_ldz=_lc.z-pz; if(_ldx*_ldx+_ldz*_ldz<12.25){ roadEnter(_lc.model,_lc.x,((_lc.y===undefined)?playerCar.position.y:_lc.y),_lc.z,'LAST'); return; } } }catch(e){} try{ showToast('NO TRANSPORT','bad'); }catch(e){}/*v182*/ }catch(e){} }
+/*v179*/
+function trafficKill(){ try{ if(typeof progDemoteAtPlayer==='function') progDemoteAtPlayer(); }catch(e){} try{ if(typeof progApplyVehicle==='function') progApplyVehicle(); }catch(e){} try{ playerSpeed=0; }catch(e){} try{ gameOver('RUN OVER! -1'); }catch(e){} }
+/*@XINLINE:girl_data*/
+function buildGirlMesh(kind){ var g=new THREE.Group(); try{
+if(!window.__girlGeo){ window.__girlGeo=[]; for(var b=0;b<GIRL_DATA.b.length;b++){ var e=GIRL_DATA.b[b]; var pg=new THREE.BufferGeometry(); pg.setAttribute('position',new THREE.Float32BufferAttribute(b64F32(e.p),3)); pg.setAttribute('normal',new THREE.Float32BufferAttribute(b64F32(e.n),3)); pg.setIndex(Array.from(b64U16(e.i))); pg.userData.shared=true; var mt=new THREE.MeshLambertMaterial({color:e.c}); window.__girlGeo.push({g:pg,m:mt}); } }
+for(var k=0;k<window.__girlGeo.length;k++){ var mm=new THREE.Mesh(window.__girlGeo[k].g,window.__girlGeo[k].m); mm.userData.ped=true; mm.userData.girl=true; g.add(mm); }
+if(kind==='rollers'){ if(!window.__girlW){ window.__girlW={w:new THREE.CylinderGeometry(0.035,0.035,0.03,10),p:new THREE.BoxGeometry(0.09,0.025,0.24)}; } var wm=new THREE.MeshLambertMaterial({color:0x14171c}); var wh=new THREE.MeshLambertMaterial({color:0x9aa2ad}); for(var s=-1;s<=1;s+=2){ var pl=new THREE.Mesh(window.__girlW.p,wm); pl.position.set(0.11*s,0.075,0); pl.userData.ped=true; g.add(pl); for(var w2=0;w2<4;w2++){ var whm=new THREE.Mesh(window.__girlW.w,wh); whm.rotation.z=Math.PI/2; whm.position.set(0.11*s,0.035,-0.075+w2*0.05); whm.userData.ped=true; g.add(whm); } } }
+g.userData.runner=true; g.userData.ped=true; g.userData.girl=true; g.userData.kind=kind;
+}catch(e){} return g; }
+function buildPedMesh(kind){ try{ if((kind==='run'||kind==='rollers')&&typeof GIRL_DATA!=='undefined'&&GIRL_DATA) return buildGirlMesh(kind); }catch(e){} return buildRunnerMesh(kind); }
+function girlAnim(g){ try{ var sp=Math.abs(typeof playerSpeed!=='undefined'?playerSpeed:0); var t=performance.now()/1000; var k=g.userData.kind;
+if(k==='rollers'){ var f=Math.min(1,sp/4); var w=t*(5+sp*1.8); g.position.y=Math.abs(Math.sin(w))*0.015*f; g.rotation.x=0.1+sp*0.006; g.rotation.z=Math.sin(w)*0.02*f; }
+else { var f3=Math.min(1,sp/2.5); if(f3<0.05){ g.position.y*=0.9; g.rotation.x*=0.9; g.rotation.z*=0.9; } else { var w3=t*(4+sp*2.4); g.position.y=Math.abs(Math.sin(w3))*0.04*f3; g.rotation.x=0.05+sp*0.008; g.rotation.z=Math.sin(w3)*0.03*f3; } }
+}catch(e){} }
+/*v185*/
+function buildRunnerMesh(kind){ var g=new THREE.Group(); try{ if(!window.__pedMat){ window.__pedMat={skin:new THREE.MeshLambertMaterial({color:0xd9a066}),shirt:new THREE.MeshLambertMaterial({color:(window.__skinCur||0x1976d2)}),pants:new THREE.MeshLambertMaterial({color:0x2b3440}),shoe:new THREE.MeshLambertMaterial({color:0x14171c}),wheel:new THREE.MeshLambertMaterial({color:0x9aa2ad})}; } if(!window.__pedGeo){ var tg=new THREE.BoxGeometry(0.13,0.5,0.13); tg.translate(0,-0.25,0); var sh=new THREE.BoxGeometry(0.12,0.45,0.12); sh.translate(0,-0.225,0); var am=new THREE.BoxGeometry(0.11,0.55,0.11); am.translate(0,-0.275,0); window.__pedGeo={torso:new THREE.BoxGeometry(0.42,0.55,0.24),head:new THREE.SphereGeometry(0.13,12,10),cap:new THREE.BoxGeometry(0.15,0.07,0.2),thigh:tg,shin:sh,arm:am,shoeB:new THREE.BoxGeometry(0.13,0.1,0.26),bootB:new THREE.BoxGeometry(0.14,0.16,0.3),wheel:new THREE.CylinderGeometry(0.035,0.035,0.03,10)}; } var M=window.__pedMat,G=window.__pedGeo; var sit=(kind==='scoot30'||kind==='bicyc40'||kind==='scoot50'); var roll=(kind==='rollers'); function mk(geo,mat,x,y,z){ var m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); m.userData.ped=true; g.add(m); return m; } var hipY=sit?0.75:(roll?1.04:0.95); var torso=mk(G.torso,M.shirt,0,hipY+0.32,0); var head=mk(G.head,M.skin,0,hipY+0.78,0); var cap=mk(G.cap,M.shirt,0,hipY+0.9,-0.02); var aL=mk(G.arm,M.shirt,-0.28,hipY+0.52,0); var aR=mk(G.arm,M.shirt,0.28,hipY+0.52,0); function leg(side){ var t=new THREE.Mesh(G.thigh,M.pants); t.position.set(0.12*side,hipY,0); t.userData.ped=true; g.add(t); var s=new THREE.Mesh(G.shin,M.pants); s.position.set(0,-0.5,0); s.userData.ped=true; t.add(s); var f; if(roll){ f=new THREE.Mesh(G.bootB,M.shoe); f.position.set(0,-0.46,0.04); f.userData.ped=true; s.add(f); for(var w=0;w<4;w++){ var wh=new THREE.Mesh(G.wheel,M.wheel); wh.rotation.z=Math.PI/2; wh.position.set(0,-0.06,-0.105+w*0.07); wh.userData.ped=true; f.add(wh); } } else { f=new THREE.Mesh(G.shoeB,M.shoe); f.position.set(0,-0.46,0.05); f.userData.ped=true; s.add(f); } return {t:t,s:s}; } var L=leg(-1),R=leg(1); if(sit){ L.t.rotation.x=-1.5; R.t.rotation.x=-1.5; L.s.rotation.x=1.4; R.s.rotation.x=1.4; aL.rotation.x=-0.9; aR.rotation.x=-0.9; torso.rotation.x=0.08; } if(roll){ aL.rotation.x=0.5; aR.rotation.x=0.5; } g.userData.runner=true; g.userData.ped=true; g.userData.kind=kind; g.userData.rig={aL:aL,aR:aR,tL:L.t,tR:R.t,sL:L.s,sR:R.s}; }catch(e){} return g; }
+function animatePed(dt){ try{ if(!playerCar||!playerCar.children) return; var g=null; for(var i=0;i<playerCar.children.length;i++){ var c=playerCar.children[i]; if(c&&c.userData&&c.userData.runner){ g=c; break; } } if(g){ try{ var _nowG=performance.now(); if(!window.__gsT||_nowG-window.__gsT>4000){ window.__gsT=_nowG; if(typeof ghostSweep==='function') ghostSweep(); } }catch(e){} if(g.userData.girl){ try{ girlAnim(g); }catch(e){} } else { var rig=g.userData.rig,kind=g.userData.kind; var sp=Math.abs(typeof playerSpeed!=='undefined'?playerSpeed:0); var t=performance.now()/1000; if(kind==='scoot30'||kind==='bicyc40'||kind==='scoot50'){ g.position.y=Math.sin(t*9)*0.008*Math.min(1,sp); } else if(kind==='rollers'){ var f=Math.min(1,sp/4); var w=t*(5+sp*1.8); var s2=Math.sin(w)*0.45*f; rig.tL.rotation.x=s2; rig.tR.rotation.x=-s2; rig.sL.rotation.x=0.15+Math.max(0,-Math.sin(w))*0.5*f; rig.sR.rotation.x=0.15+Math.max(0,Math.sin(w))*0.5*f; rig.aL.rotation.x=0.5-s2*0.5; rig.aR.rotation.x=0.5+s2*0.5; g.rotation.x=0.1+sp*0.006; } else { var f3=Math.min(1,sp/2.5); if(f3<0.05){ rig.tL.rotation.x*=0.9; rig.tR.rotation.x*=0.9; rig.sL.rotation.x*=0.9; rig.sR.rotation.x*=0.9; rig.aL.rotation.x*=0.9; rig.aR.rotation.x*=0.9; g.rotation.x*=0.9; } else { var w3=t*(4+sp*2.4); var s3=Math.sin(w3)*0.75*f3; rig.tL.rotation.x=s3; rig.tR.rotation.x=-s3; rig.sL.rotation.x=Math.max(0,-Math.sin(w3))*1.1*f3+0.03; rig.sR.rotation.x=Math.max(0,Math.sin(w3))*1.1*f3+0.03; rig.aL.rotation.x=-s3*0.75; rig.aR.rotation.x=s3*0.75; g.rotation.x=0.05+sp*0.008; } } } }/*v185*/ try{ var _nowS=performance.now(); if(!window.__stillT||_nowS-window.__stillT>800){ window.__stillT=_nowS; var _sp=[]; try{ for(var _si2=0;_si2<trafficCars.length;_si2++){ var _cc2=trafficCars[_si2]; _sp.push([_cc2.position.x,_cc2.position.z]); } }catch(e){} var _pp2=[]; try{ for(var _sj=0;_sj<policeCars.length;_sj++){ var _pc2=policeCars[_sj]; var _c3=(_pc2&&_pc2.car)||_pc2; _pp2.push([_c3.position.x,_c3.position.z]); } }catch(e){} _sp._pol=_pp2; window.__still=_sp; } }catch(e){}/*v179*/
+    var txt=null; try{ var dn=districtAt(playerCar.position.x,playerCar.position.z); var dd=progDist(dn); var vs=progVehStage(); var cap2=Math.round(progCapMps()*3.6); txt='ST'+vs+' '+dn+' s:'+(dd?dd.s:'?')+' cp:'+(dd?dd.cp:'?')+'/10 max:'+cap2; }catch(e){} if(txt!==null){ var el=document.getElementById('progHud'); if(!el){ el=document.createElement('div'); el.id='progHud'; el.style.cssText='position:absolute;left:8px;top:64px;color:#ffd34d;font:bold 13px Arial;text-shadow:0 1px 2px #000;z-index:40;pointer-events:none;'; try{ document.body.appendChild(el); }catch(e){} } if(el&&el._last!==txt){ el._last=txt; el.textContent=txt; } } }catch(e){} }
+/*v177 end*/
 const SAVE_KEY='carChaseSaveV1';
 let SAVE=null;
-function saveDef(){ return {settings:{music:70,sfx:80,siren:70,engine:70,crash:80,quality:(PERF_LOW?1:3),lang:'uk',cam:0,hint:'easy',musicOn:true,sfxOn:true},stats:{dist:0,top:0,time:0,cp:0,laps:0,stars:0,lost:0,maxW:0,best:0,esc5:0,distr:[]},ach:{},inv:{skins:['blue'],codes:[],curCar:'old',turbo:false,ghost:false,cur:'blue'}}; }
-function loadSave(){ try{ const s=JSON.parse(localStorage.getItem(SAVE_KEY)); if(s&&s.settings&&s.stats&&s.inv){ SAVE=s; if(!SAVE.inv.skins.includes('blue'))SAVE.inv.skins.unshift('blue');
+function saveDef(){ return {settings:{music:70,sfx:80,siren:70,engine:70,crash:80,quality:(PERF_LOW?1:3),lang:'uk',cam:0,hint:'easy',musicOn:true,sfxOn:true},stats:{dist:0,top:0,time:0,cp:0,laps:0,stars:0,lost:0,maxW:0,best:0,esc5:0,distr:[]},ach:{},inv:{skins:['blue'],codes:[],curCar:'run',turbo:false,ghost:false,cur:'blue'},v:3,prog:progDef()}; }
+function loadSave(){ try{ const s=JSON.parse(localStorage.getItem(SAVE_KEY)); if(s&&s.settings&&s.stats&&s.inv){ SAVE=s; try{ if(!s.prog||s.v!==3){ var _L=s.settings.lang,_a=s.settings.music,_b=s.settings.sfx,_c=s.settings.siren,_d=s.settings.engine,_e=s.settings.crash,_f=s.settings.musicOn,_g=s.settings.sfxOn,_h=s.settings.hint; SAVE=saveDef(); SAVE.settings.lang=_L||'uk'; SAVE.settings.music=(+_a||0); SAVE.settings.sfx=(+_b||0); SAVE.settings.siren=(_c===undefined?70:_c); SAVE.settings.engine=(_d===undefined?70:_d); SAVE.settings.crash=(_e===undefined?80:_e); SAVE.settings.musicOn=(_f===undefined?true:_f); SAVE.settings.sfxOn=(_g===undefined?true:_g); if(_h) SAVE.settings.hint=_h; SAVE.inv.curCar='run'; } }catch(e){} if(!SAVE.inv.skins.includes('blue'))SAVE.inv.skins.unshift('blue');
         if(!SAVE.inv.curCar)SAVE.inv.curCar='old';
         if(SAVE.settings.siren===undefined)SAVE.settings.siren=70;
         if(SAVE.settings.engine===undefined)SAVE.settings.engine=70;
@@ -8796,7 +10604,7 @@ function loadSave(){ try{ const s=JSON.parse(localStorage.getItem(SAVE_KEY)); if
         if(SAVE.settings.sfxOn===undefined)SAVE.settings.sfxOn=true;
         try{ensureModeStats();}catch(e){}
         return; } }catch(e){} SAVE=saveDef(); }
-function writeSave(){ try{ localStorage.setItem(SAVE_KEY,JSON.stringify(SAVE)); }catch(e){} }
+function writeSave(){ try{ if(window.__streetCar&&typeof SAVE!=='undefined'&&SAVE&&SAVE.inv){ var _sc=SAVE.inv.curCar; SAVE.inv.curCar='run'; try{ localStorage.setItem(SAVE_KEY,JSON.stringify(SAVE)); }catch(e){} SAVE.inv.curCar=_sc; return; } }catch(e){} try{ localStorage.setItem(SAVE_KEY,JSON.stringify(SAVE)); }catch(e){} }/*v183*/
 let saveT=0;
 function saveTick(dt){ saveT+=dt; if(saveT>10){ saveT=0; writeSave(); } }
 let P_FWDMAX=60;
@@ -8805,32 +10613,32 @@ let QCAP=1.5;
 
 // ================= LANG =================
 const LANG={
-uk:{settings:'Налаштування',music:'Музика',sfx:'Звуки',quality:'Якість графіки',qLow:'Низька',qMed:'Середня',qHigh:'Висока',qUltra:'Ультра',camera:'Камера',chase:'Ззаду',cockpit:'Від водія',camMid:'Ближче',lang:'Мова гри',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активувати',badCode:'Невірний код',coordBad:'Координати поза картою: ',garage:'Гараж',model:'Модель',color:'Колір',resume:'До гри',exit:'Вийти',export:'Зберегти',import:'Завантажити',achT:'Досягнення',speed:'Швидкість',kmh:'км/год',score:'Очки',cp:'Чекпоінт',lap:'Коло',police:'Поліція',m:' м',here:'ви тут',scoreIs:'Рахунок:',gameover:'Гру закінчено',license:'Позбавлення прав водія',retry:'Ще раз',loading:'Завантаження…',ready:'Готово! Можна грати',play:'Грати',distStart:'Район старту',allCity:'Вся Одеса',starPlus:'Увага! +1 зірка розшуку.',starMinus:'-1 зірка розшуку.',help:'W/S — газ/гальма, A/D — кермо.<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.',tagline:'погоня • розшук • чекпоїнти',fsHint:'Натисни ESC, щоб вийти з повноекранного режиму',bonus500:'Бонус +500 за серію!',newSkin:'Нова машинка: ',achUnlock:'Досягнення: ',skin_blue:'Синя',skin_red:'Червона',skin_gold:'Золота',skin_black:'Чорна',skin_chrome:'Хром'},
-en:{settings:'Settings',music:'Music',sfx:'Sounds',quality:'Graphics',qLow:'Low',qMed:'Medium',qHigh:'High',qUltra:'Ultra',camera:'Camera',chase:'Chase',cockpit:'Driver',camMid:'Near',lang:'Language',bonus:'Bonus code',bonusPh:'Enter code…',redeem:'Redeem',badCode:'Wrong code',coordBad:'Coords out of map: ',garage:'Garage',model:'Model',color:'Color',resume:'Resume',exit:'Exit',export:'Save',import:'Load',achT:'Achievements',speed:'Speed',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Lap',police:'Police',m:' m',here:'here',scoreIs:'Score:',gameover:'Game over',license:'License revoked',retry:'Retry',loading:'Loading…',ready:'Ready! Go play',play:'Play',distStart:'Start district',allCity:'Whole Odesa',starPlus:'Wanted! +1 star.',starMinus:'-1 wanted star.',help:'W/S — gas/brake, A/D — steering.<br>Collect checkpoints. Don\u2019t catch stars. Escape police.',tagline:'chase • wanted • checkpoints',fsHint:'Press ESC to exit fullscreen',bonus500:'Streak bonus +500!',newSkin:'New car: ',achUnlock:'Achievement: ',skin_blue:'Blue',skin_red:'Red',skin_gold:'Gold',skin_black:'Black',skin_chrome:'Chrome'},
-ru:{settings:'Настройки',music:'Музыка',sfx:'Звуки',quality:'Графика',qLow:'Низкая',qMed:'Средняя',qHigh:'Высокая',qUltra:'Ультра',camera:'Камера',chase:'Сзади',cockpit:'От водителя',camMid:'Ближе',lang:'Язык игры',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активировать',badCode:'Неверный код',coordBad:'Координаты вне карты: ',garage:'Гараж',model:'Модель',color:'Цвет',resume:'В игру',exit:'Выйти',export:'Сохранить',import:'Загрузить',achT:'Достижения',speed:'Скорость',kmh:'км/ч',score:'Очки',cp:'Чекпоинт',lap:'Круг',police:'Полиция',m:' м',here:'вы тут',scoreIs:'Счёт:',gameover:'Игра окончена',license:'Лишение прав',retry:'Ещё раз',loading:'Загрузка…',ready:'Готово! Можно играть',play:'Играть',distStart:'Район старта',allCity:'Вся Одесса',starPlus:'Внимание! +1 звезда розыска.',starMinus:'-1 звезда розыска.',help:'W/S — газ/тормоз, A/D — руль.<br>Собирай чекпоинты. Не лови звёзд. Уходи от полиции.',tagline:'погоня • розыск • чекпоинты',fsHint:'Нажми ESC, чтобы выйти из полноэкранного режима',bonus500:'Бонус +500 за серию!',newSkin:'Новая машинка: ',achUnlock:'Достижение: ',skin_blue:'Синяя',skin_red:'Красная',skin_gold:'Золотая',skin_black:'Чёрная',skin_chrome:'Хром',},
-fr:{settings:'Paramètres',music:'Musique',sfx:'Interface',siren:'Sirène',engine:'Moteur',crash:'Collisions',quality:'Graphismes',qLow:'Basse',qMed:'Moyenne',qHigh:'Haute',qUltra:'Ultra',camera:'Caméra',chase:'Arrière',cockpit:'Conducteur',camMid:'Proche',lang:'Langue',bonus:'Code bonus',bonusPh:'Code…',redeem:'Valider',badCode:'Code invalide',coordBad:'Coordonnées hors carte : ',garage:'Garage',model:'Modèle',color:'Couleur',resume:'Reprendre',exit:'Quitter',export:'Enregistrer',import:'Charger',achT:'Exploits',speed:'Vitesse',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Tour',police:'Police',m:' m',here:'ici',scoreIs:'Score :',gameover:'Partie terminée',retry:'Rejouer',loading:'Chargement…',ready:'Prêt ! Jouez',play:'Jouer',distStart:'District de départ',allCity:'Tout Odessa',starPlus:'Recherché ! +1 étoile.',starMinus:'-1 étoile.',help:'W/S — gaz/frein, A/D — direction.<br>Ramasse les checkpoints. Ne prends pas d\u2019étoiles. Échappe à la police.',tagline:'poursuite • recherche • checkpoints',fsHint:'ESC pour quitter le plein écran',bonus500:'Bonus série +500 !',newSkin:'Nouvelle voiture : ',achUnlock:'Exploit : ',license:'Permis retiré',skin_blue:'Bleue',skin_red:'Rouge',skin_gold:'Dorée',skin_black:'Noire',skin_chrome:'Chrome'},
-de:{settings:'Einstellungen',music:'Musik',sfx:'Interface',siren:'Sirene',engine:'Motor',crash:'Kollisionen',quality:'Grafik',qLow:'Niedrig',qMed:'Mittel',qHigh:'Hoch',qUltra:'Ultra',camera:'Kamera',chase:'Hinten',cockpit:'Fahrer',camMid:'Näher',lang:'Sprache',bonus:'Bonuscode',bonusPh:'Code…',redeem:'Einlösen',badCode:'Falscher Code',coordBad:'Koordinaten außerhalb der Karte: ',garage:'Garage',model:'Modell',color:'Farbe',resume:'Weiter',exit:'Beenden',export:'Speichern',import:'Laden',achT:'Erfolge',speed:'Tempo',kmh:'km/h',score:'Punkte',cp:'Checkpoint',lap:'Runde',police:'Polizei',m:' m',here:'hier',scoreIs:'Punkte:',gameover:'Spiel vorbei',retry:'Nochmal',loading:'Laden…',ready:'Fertig! Los',play:'Spielen',distStart:'Startbezirk',allCity:'Ganz Odessa',starPlus:'Gesucht! +1 Stern.',starMinus:'-1 Stern.',help:'W/S — Gas/Bremse, A/D — Lenkung.<br>Sammle Checkpoints. Fange keine Sterne. Flüchte vor der Polizei.',tagline:'Verfolgung • Fahndung • Checkpoints',fsHint:'ESC für Vollbild beenden',bonus500:'Serienbonus +500!',newSkin:'Neues Auto: ',achUnlock:'Erfolg: ',license:'Führerschein weg',skin_blue:'Blau',skin_red:'Rot',skin_gold:'Gold',skin_black:'Schwarz',skin_chrome:'Chrom'},
-es:{settings:'Ajustes',music:'Música',sfx:'Interfaz',siren:'Sirena',engine:'Motor',crash:'Choques',quality:'Gráficos',qLow:'Baja',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Cámara',chase:'Trasera',cockpit:'Conductor',camMid:'Cerca',lang:'Idioma',bonus:'Código',bonusPh:'Código…',redeem:'Canjear',badCode:'Código inválido',coordBad:'Coordenadas fuera del mapa: ',garage:'Garaje',model:'Modelo',color:'Color',resume:'Seguir',exit:'Salir',export:'Guardar',import:'Cargar',achT:'Logros',speed:'Velocidad',kmh:'km/h',score:'Puntos',cp:'Control',lap:'Vuelta',police:'Policía',m:' m',here:'aquí',scoreIs:'Puntos:',gameover:'Fin del juego',retry:'Otra vez',loading:'Cargando…',ready:'¡Listo! Juega',play:'Jugar',distStart:'Distrito inicial',allCity:'Toda Odesa',starPlus:'¡Buscado! +1 estrella.',starMinus:'-1 estrella.',help:'W/S — gas/freno, A/D — dirección.<br>Recoge checkpoints. No atrapes estrellas. Escapa de la policía.',tagline:'persecución • búsqueda • controles',fsHint:'ESC para salir de pantalla completa',bonus500:'¡Bonus +500!',newSkin:'Coche nuevo: ',achUnlock:'Logro: ',license:'Sin carnet',skin_blue:'Azul',skin_red:'Rojo',skin_gold:'Dorado',skin_black:'Negro',skin_chrome:'Cromo'},
-it:{settings:'Impostazioni',music:'Musica',sfx:'Interfaccia',siren:'Sirena',engine:'Motore',crash:'Urti',quality:'Grafica',qLow:'Bassa',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Telecamera',chase:'Posteriore',cockpit:'Guidatore',camMid:'Vicino',lang:'Lingua',bonus:'Codice',bonusPh:'Codice…',redeem:'Riscatta',badCode:'Codice errato',coordBad:'Coordinate fuori mappa: ',garage:'Garage',model:'Modello',color:'Colore',resume:'Riprendi',exit:'Esci',export:'Salva',import:'Carica',achT:'Obiettivi',speed:'Velocità',kmh:'km/h',score:'Punti',cp:'Checkpoint',lap:'Giro',police:'Polizia',m:' m',here:'qui',scoreIs:'Punti:',gameover:'Fine gioco',retry:'Riprova',loading:'Caricamento…',ready:'Pronto! Gioca',play:'Gioca',distStart:'Quartiere iniziale',allCity:'Tutta Odessa',starPlus:'Ricercato! +1 stella.',starMinus:'-1 stella.',help:'W/S — gas/freno, A/D — sterzo.<br>Raccogli i checkpoint. Non prendere stelle. Scappa dalla polizia.',tagline:'inseguimento • ricerca • checkpoint',fsHint:'ESC per uscire a tutto schermo',bonus500:'Bonus +500!',newSkin:'Nuova auto: ',achUnlock:'Obiettivo: ',license:'Patente ritirata',skin_blue:'Blu',skin_red:'Rossa',skin_gold:'Dorata',skin_black:'Nera',skin_chrome:'Cromo'},
-zh:{settings:'设置',music:'音乐',sfx:'界面',siren:'警笛',engine:'引擎',crash:'碰撞',quality:'画质',qLow:'低',qMed:'中',qHigh:'高',qUltra:'超高',camera:'相机',chase:'车尾',cockpit:'驾驶位',camMid:'近景',lang:'语言',bonus:'礼包码',bonusPh:'输入代码…',redeem:'兑换',badCode:'代码错误',coordBad:'坐标超出地图范围：',garage:'车库',model:'车型',color:'颜色',resume:'继续',exit:'退出',export:'保存',import:'读档',achT:'成就',speed:'速度',kmh:'公里/小时',score:'分数',cp:'检查点',lap:'圈',police:'警察',m:' 米',here:'这里',scoreIs:'分数：',gameover:'游戏结束',retry:'重来',loading:'加载中…',ready:'就绪！开始',play:'开始游戏',distStart:'起始区域',allCity:'整个敖德萨',starPlus:'通缉！+1 星。',starMinus:'-1 星。',help:'W/S — 油门/刹车，A/D — 方向。<br>收集检查点。别碰星星。躲避警察。',tagline:'追逐 • 通缉 • 检查点',fsHint:'按 ESC 退出全屏',bonus500:'连击奖励 +500！',newSkin:'新车：',achUnlock:'成就：',license:'吊销驾照',skin_blue:'蓝色',skin_red:'红色',skin_gold:'金色',skin_black:'黑色',skin_chrome:'铬色'},
-ja:{settings:'設定',music:'音楽',sfx:'UI',siren:'サイレン',engine:'エンジン',crash:'衝突',quality:'画質',qLow:'低',qMed:'中',qHigh:'高',qUltra:'最高',camera:'カメラ',chase:'後方',cockpit:'運転席',camMid:'近景',lang:'言語',bonus:'ボーナスコード',bonusPh:'コード…',redeem:'交換',badCode:'コード無効',coordBad:'座標がマップ範囲外です：',garage:'ガレージ',model:'車種',color:'カラー',resume:'続ける',exit:'終了',export:'保存',import:'読込',achT:'実績',speed:'速度',kmh:'km/h',score:'スコア',cp:'チェックポイント',lap:'ラップ',police:'警察',m:' m',here:'ここ',scoreIs:'スコア：',gameover:'ゲームオーバー',retry:'リトライ',loading:'読込中…',ready:'準備OK！',play:'プレイ',distStart:'開始地区',allCity:'オデーサ全域',starPlus:'指名手配！+1。',starMinus:'-1。',help:'W/S — アクセル/ブレーキ、A/D — ハンドル。<br>チェックポイントを集めて、星を取らずに警察から逃げよう。',tagline:'追跡 • 指名手配 • チェックポイント',fsHint:'ESCで全画面終了',bonus500:'連続ボーナス+500！',newSkin:'新車：',achUnlock:'実績：',license:'免停',skin_blue:'青',skin_red:'赤',skin_gold:'金',skin_black:'黒',skin_chrome:'クローム'},
-ar:{settings:'الإعدادات',music:'الموسيقى',sfx:'الواجهة',siren:'صفارة',engine:'محرك',crash:'اصطدامات',quality:'جرافيك',qLow:'منخفضة',qMed:'متوسطة',qHigh:'عالية',qUltra:'فائقة',camera:'كاميرا',chase:'خلفية',cockpit:'سائق',camMid:'قريب',lang:'اللغة',bonus:'كود',bonusPh:'أدخل الكود…',redeem:'تفعيل',badCode:'كود خاطئ',coordBad:'الإحداثيات خارج الخريطة: ',garage:'مرآب',model:'موديل',color:'لون',resume:'استئناف',exit:'خروج',export:'حفظ',import:'تحميل',achT:'إنجازات',speed:'سرعة',kmh:'كم/س',score:'نقاط',cp:'نقطة تفتيش',lap:'لفة',police:'شرطة',m:' م',here:'هنا',scoreIs:'النقاط:',gameover:'انتهت اللعبة',retry:'إعادة',loading:'جارٍ التحميل…',ready:'جاهز! العب',play:'العب',distStart:'منطقة البداية',allCity:'أوديسا كلها',starPlus:'مطلوب! +1 نجمة.',starMinus:'-1 نجمة.',help:'W/S — وقود/فرامل، A/D — توجيه.<br>اجمع نقاط التفتيش. لا تلتقط النجوم. اهرب من الشرطة.',tagline:'مطاردة • مطلوب • نقاط تفتيش',fsHint:'ESC للخروج من ملء الشاشة',bonus500:'مكافأة +500!',newSkin:'سيارة جديدة: ',achUnlock:'إنجاز: ',license:'سحب الرخصة',skin_blue:'أزرق',skin_red:'أحمر',skin_gold:'ذهبي',skin_black:'أسود',skin_chrome:'كروم'},
-hi:{settings:'सेटिंग्स',music:'संगीत',sfx:'इंटरफ़ेस',siren:'सायरन',engine:'इंजन',crash:'टक्कर',quality:'ग्राफ़िक्स',qLow:'निम्न',qMed:'मध्यम',qHigh:'उच्च',qUltra:'अल्ट्रा',camera:'कैमरा',chase:'पीछे',cockpit:'ड्राइवर',camMid:'नज़दीक',lang:'भाषा',bonus:'बोनस कोड',bonusPh:'कोड…',redeem:'रिडीम',badCode:'गलत कोड',coordBad:'निर्देशांक मानचित्र से बाहर हैं: ',garage:'गैराज',model:'मॉडल',color:'रंग',resume:'जारी रखें',exit:'बाहर निकलें',export:'सहेजें',import:'लोड',achT:'उपलब्धियां',speed:'गति',kmh:'किमी/घं',score:'स्कोर',cp:'चेकपॉइंट',lap:'लैप',police:'पुलिस',m:' मी',here:'यहाँ',scoreIs:'स्कोर:',gameover:'खेल खत्म',retry:'दोबारा',loading:'लोड हो रहा…',ready:'तैयार! खेलें',play:'खेलें',distStart:'शुरुआती जिला',allCity:'पूरा ओडेसा',starPlus:'वांछित! +1 स्टार.',starMinus:'-1 स्टार.',help:'W/S — गैस/ब्रेक, A/D — स्टीयरिंग।<br>चेकपॉइंट लें। स्टार न लें। पुलिस से बचें।',tagline:'पीछा • वांछित • चेकपॉइंट',fsHint:'फ़ुलस्क्रीन से ESC दबाकर निकलें',bonus500:'बोनस +500!',newSkin:'नई गाड़ी: ',achUnlock:'उपलब्धि: ',license:'लाइसेंस रद्द',skin_blue:'नीली',skin_red:'लाल',skin_gold:'सुनहरी',skin_black:'काली',skin_chrome:'क्रोम',},
+uk:{settings:'Налаштування',music:'Музика',sfx:'Звуки',quality:'Якість графіки',gfx:'Графіка',qLow:'Низька',qMed:'Середня',qHigh:'Висока',qUltra:'Ультра',camera:'Камера',chase:'Ззаду',cockpit:'Від водія',camMid:'Ближче',lang:'Мова гри',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активувати',badCode:'Невірний код',coordBad:'Координати поза картою: ',garage:'Гараж',model:'Модель',color:'Колір',resume:'До гри',exit:'Вийти',export:'Зберегти',import:'Завантажити',achT:'Досягнення',speed:'Швидкість',kmh:'км/год',score:'Очки',cp:'Чекпоінт',lap:'Коло',police:'Поліція',m:' м',here:'ви тут',scoreIs:'Рахунок:',gameover:'Гру закінчено',license:'Позбавлення прав водія',caught:'Поліція спіймала тебе!',medName:'Середня',retry:'Ще раз',loading:'Завантаження…',ready:'Готово! Можна грати',play:'Грати',distStart:'Район старту',allCity:'Вся Одеса',starPlus:'Увага! +1 зірка розшуку.',starMinus:'-1 зірка розшуку.',help:'W/S — газ/гальма, A/D — кермо.<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.',tagline:'погоня • розшук • чекпоїнти',fsHint:'Натисни ESC, щоб вийти з повноекранного режиму',bonus500:'Бонус +500 за серію!',newSkin:'Нова машинка: ',achUnlock:'Досягнення: ',skin_blue:'Синя',skin_red:'Червона',skin_gold:'Золота',skin_black:'Чорна',skin_chrome:'Хром'},
+en:{settings:'Settings',music:'Music',sfx:'Sounds',quality:'Graphics',gfx:'Graphics',qLow:'Low',qMed:'Medium',qHigh:'High',qUltra:'Ultra',camera:'Camera',chase:'Chase',cockpit:'Driver',camMid:'Near',lang:'Language',bonus:'Bonus code',bonusPh:'Enter code…',redeem:'Redeem',badCode:'Wrong code',coordBad:'Coords out of map: ',garage:'Garage',model:'Model',color:'Color',resume:'Resume',exit:'Exit',export:'Save',import:'Load',achT:'Achievements',speed:'Speed',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Lap',police:'Police',m:' m',here:'here',scoreIs:'Score:',gameover:'Game over',license:'License revoked',caught:'Police caught you!',medName:'Medium',retry:'Retry',loading:'Loading…',ready:'Ready! Go play',play:'Play',distStart:'Start district',allCity:'Whole Odesa',starPlus:'Wanted! +1 star.',starMinus:'-1 wanted star.',help:'W/S — gas/brake, A/D — steering.<br>Collect checkpoints. Don\u2019t catch stars. Escape police.',tagline:'chase • wanted • checkpoints',fsHint:'Press ESC to exit fullscreen',bonus500:'Streak bonus +500!',newSkin:'New car: ',achUnlock:'Achievement: ',skin_blue:'Blue',skin_red:'Red',skin_gold:'Gold',skin_black:'Black',skin_chrome:'Chrome'},
+ru:{settings:'Настройки',music:'Музыка',sfx:'Звуки',quality:'Графика',gfx:'Графика',qLow:'Низкая',qMed:'Средняя',qHigh:'Высокая',qUltra:'Ультра',camera:'Камера',chase:'Сзади',cockpit:'От водителя',camMid:'Ближе',lang:'Язык игры',bonus:'Бонус-код',bonusPh:'Введи код…',redeem:'Активировать',badCode:'Неверный код',coordBad:'Координаты вне карты: ',garage:'Гараж',model:'Модель',color:'Цвет',resume:'В игру',exit:'Выйти',export:'Сохранить',import:'Загрузить',achT:'Достижения',speed:'Скорость',kmh:'км/ч',score:'Очки',cp:'Чекпоинт',lap:'Круг',police:'Полиция',m:' м',here:'вы тут',scoreIs:'Счёт:',gameover:'Игра окончена',license:'Лишение прав',caught:'Полиция поймала тебя!',medName:'Средняя',retry:'Ещё раз',loading:'Загрузка…',ready:'Готово! Можно играть',play:'Играть',distStart:'Район старта',allCity:'Вся Одесса',starPlus:'Внимание! +1 звезда розыска.',starMinus:'-1 звезда розыска.',help:'W/S — газ/тормоз, A/D — руль.<br>Собирай чекпоинты. Не лови звёзд. Уходи от полиции.',tagline:'погоня • розыск • чекпоинты',fsHint:'Нажми ESC, чтобы выйти из полноэкранного режима',bonus500:'Бонус +500 за серию!',newSkin:'Новая машинка: ',achUnlock:'Достижение: ',skin_blue:'Синяя',skin_red:'Красная',skin_gold:'Золотая',skin_black:'Чёрная',skin_chrome:'Хром',},
+fr:{settings:'Paramètres',music:'Musique',sfx:'Interface',siren:'Sirène',engine:'Moteur',crash:'Collisions',quality:'Graphismes',gfx:'Graphismes',qLow:'Basse',qMed:'Moyenne',qHigh:'Haute',qUltra:'Ultra',camera:'Caméra',chase:'Arrière',cockpit:'Conducteur',camMid:'Proche',lang:'Langue',bonus:'Code bonus',bonusPh:'Code…',redeem:'Valider',badCode:'Code invalide',coordBad:'Coordonnées hors carte : ',garage:'Garage',model:'Modèle',color:'Couleur',resume:'Reprendre',exit:'Quitter',export:'Enregistrer',import:'Charger',achT:'Exploits',speed:'Vitesse',kmh:'km/h',score:'Score',cp:'Checkpoint',lap:'Tour',police:'Police',m:' m',here:'ici',scoreIs:'Score :',gameover:'Partie terminée',retry:'Rejouer',loading:'Chargement…',ready:'Prêt ! Jouez',play:'Jouer',distStart:'District de départ',allCity:'Tout Odessa',starPlus:'Recherché ! +1 étoile.',starMinus:'-1 étoile.',help:'W/S — gaz/frein, A/D — direction.<br>Ramasse les checkpoints. Ne prends pas d\u2019étoiles. Échappe à la police.',tagline:'poursuite • recherche • checkpoints',fsHint:'ESC pour quitter le plein écran',bonus500:'Bonus série +500 !',newSkin:'Nouvelle voiture : ',achUnlock:'Exploit : ',license:'Permis retiré',caught:'La police vous a attrapé !',medName:'Moyenne',skin_blue:'Bleue',skin_red:'Rouge',skin_gold:'Dorée',skin_black:'Noire',skin_chrome:'Chrome'},
+de:{settings:'Einstellungen',music:'Musik',sfx:'Interface',siren:'Sirene',engine:'Motor',crash:'Kollisionen',quality:'Grafik',gfx:'Grafik',qLow:'Niedrig',qMed:'Mittel',qHigh:'Hoch',qUltra:'Ultra',camera:'Kamera',chase:'Hinten',cockpit:'Fahrer',camMid:'Näher',lang:'Sprache',bonus:'Bonuscode',bonusPh:'Code…',redeem:'Einlösen',badCode:'Falscher Code',coordBad:'Koordinaten außerhalb der Karte: ',garage:'Garage',model:'Modell',color:'Farbe',resume:'Weiter',exit:'Beenden',export:'Speichern',import:'Laden',achT:'Erfolge',speed:'Tempo',kmh:'km/h',score:'Punkte',cp:'Checkpoint',lap:'Runde',police:'Polizei',m:' m',here:'hier',scoreIs:'Punkte:',gameover:'Spiel vorbei',retry:'Nochmal',loading:'Laden…',ready:'Fertig! Los',play:'Spielen',distStart:'Startbezirk',allCity:'Ganz Odessa',starPlus:'Gesucht! +1 Stern.',starMinus:'-1 Stern.',help:'W/S — Gas/Bremse, A/D — Lenkung.<br>Sammle Checkpoints. Fange keine Sterne. Flüchte vor der Polizei.',tagline:'Verfolgung • Fahndung • Checkpoints',fsHint:'ESC für Vollbild beenden',bonus500:'Serienbonus +500!',newSkin:'Neues Auto: ',achUnlock:'Erfolg: ',license:'Führerschein weg',caught:'Die Polizei hat dich geschnappt!',medName:'Mittel',skin_blue:'Blau',skin_red:'Rot',skin_gold:'Gold',skin_black:'Schwarz',skin_chrome:'Chrom'},
+es:{settings:'Ajustes',music:'Música',sfx:'Interfaz',siren:'Sirena',engine:'Motor',crash:'Choques',quality:'Gráficos',gfx:'Gráficos',qLow:'Baja',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Cámara',chase:'Trasera',cockpit:'Conductor',camMid:'Cerca',lang:'Idioma',bonus:'Código',bonusPh:'Código…',redeem:'Canjear',badCode:'Código inválido',coordBad:'Coordenadas fuera del mapa: ',garage:'Garaje',model:'Modelo',color:'Color',resume:'Seguir',exit:'Salir',export:'Guardar',import:'Cargar',achT:'Logros',speed:'Velocidad',kmh:'km/h',score:'Puntos',cp:'Control',lap:'Vuelta',police:'Policía',m:' m',here:'aquí',scoreIs:'Puntos:',gameover:'Fin del juego',retry:'Otra vez',loading:'Cargando…',ready:'¡Listo! Juega',play:'Jugar',distStart:'Distrito inicial',allCity:'Toda Odesa',starPlus:'¡Buscado! +1 estrella.',starMinus:'-1 estrella.',help:'W/S — gas/freno, A/D — dirección.<br>Recoge checkpoints. No atrapes estrellas. Escapa de la policía.',tagline:'persecución • búsqueda • controles',fsHint:'ESC para salir de pantalla completa',bonus500:'¡Bonus +500!',newSkin:'Coche nuevo: ',achUnlock:'Logro: ',license:'Sin carnet',caught:'¡La policía te atrapó!',medName:'Media',skin_blue:'Azul',skin_red:'Rojo',skin_gold:'Dorado',skin_black:'Negro',skin_chrome:'Cromo'},
+it:{settings:'Impostazioni',music:'Musica',sfx:'Interfaccia',siren:'Sirena',engine:'Motore',crash:'Urti',quality:'Grafica',gfx:'Grafica',qLow:'Bassa',qMed:'Media',qHigh:'Alta',qUltra:'Ultra',camera:'Telecamera',chase:'Posteriore',cockpit:'Guidatore',camMid:'Vicino',lang:'Lingua',bonus:'Codice',bonusPh:'Codice…',redeem:'Riscatta',badCode:'Codice errato',coordBad:'Coordinate fuori mappa: ',garage:'Garage',model:'Modello',color:'Colore',resume:'Riprendi',exit:'Esci',export:'Salva',import:'Carica',achT:'Obiettivi',speed:'Velocità',kmh:'km/h',score:'Punti',cp:'Checkpoint',lap:'Giro',police:'Polizia',m:' m',here:'qui',scoreIs:'Punti:',gameover:'Fine gioco',retry:'Riprova',loading:'Caricamento…',ready:'Pronto! Gioca',play:'Gioca',distStart:'Quartiere iniziale',allCity:'Tutta Odessa',starPlus:'Ricercato! +1 stella.',starMinus:'-1 stella.',help:'W/S — gas/freno, A/D — sterzo.<br>Raccogli i checkpoint. Non prendere stelle. Scappa dalla polizia.',tagline:'inseguimento • ricerca • checkpoint',fsHint:'ESC per uscire a tutto schermo',bonus500:'Bonus +500!',newSkin:'Nuova auto: ',achUnlock:'Obiettivo: ',license:'Patente ritirata',caught:'La polizia ti ha preso!',medName:'Media',skin_blue:'Blu',skin_red:'Rossa',skin_gold:'Dorata',skin_black:'Nera',skin_chrome:'Cromo'},
+zh:{settings:'设置',music:'音乐',sfx:'界面',siren:'警笛',engine:'引擎',crash:'碰撞',quality:'画质',gfx:'画质',qLow:'低',qMed:'中',qHigh:'高',qUltra:'超高',camera:'相机',chase:'车尾',cockpit:'驾驶位',camMid:'近景',lang:'语言',bonus:'礼包码',bonusPh:'输入代码…',redeem:'兑换',badCode:'代码错误',coordBad:'坐标超出地图范围：',garage:'车库',model:'车型',color:'颜色',resume:'继续',exit:'退出',export:'保存',import:'读档',achT:'成就',speed:'速度',kmh:'公里/小时',score:'分数',cp:'检查点',lap:'圈',police:'警察',m:' 米',here:'这里',scoreIs:'分数：',gameover:'游戏结束',retry:'重来',loading:'加载中…',ready:'就绪！开始',play:'开始游戏',distStart:'起始区域',allCity:'整个敖德萨',starPlus:'通缉！+1 星。',starMinus:'-1 星。',help:'W/S — 油门/刹车，A/D — 方向。<br>收集检查点。别碰星星。躲避警察。',tagline:'追逐 • 通缉 • 检查点',fsHint:'按 ESC 退出全屏',bonus500:'连击奖励 +500！',newSkin:'新车：',achUnlock:'成就：',license:'吊销驾照',caught:'警察抓住了你！',medName:'中等',skin_blue:'蓝色',skin_red:'红色',skin_gold:'金色',skin_black:'黑色',skin_chrome:'铬色'},
+ja:{settings:'設定',music:'音楽',sfx:'UI',siren:'サイレン',engine:'エンジン',crash:'衝突',quality:'画質',gfx:'画質',qLow:'低',qMed:'中',qHigh:'高',qUltra:'最高',camera:'カメラ',chase:'後方',cockpit:'運転席',camMid:'近景',lang:'言語',bonus:'ボーナスコード',bonusPh:'コード…',redeem:'交換',badCode:'コード無効',coordBad:'座標がマップ範囲外です：',garage:'ガレージ',model:'車種',color:'カラー',resume:'続ける',exit:'終了',export:'保存',import:'読込',achT:'実績',speed:'速度',kmh:'km/h',score:'スコア',cp:'チェックポイント',lap:'ラップ',police:'警察',m:' m',here:'ここ',scoreIs:'スコア：',gameover:'ゲームオーバー',retry:'リトライ',loading:'読込中…',ready:'準備OK！',play:'プレイ',distStart:'開始地区',allCity:'オデーサ全域',starPlus:'指名手配！+1。',starMinus:'-1。',help:'W/S — アクセル/ブレーキ、A/D — ハンドル。<br>チェックポイントを集めて、星を取らずに警察から逃げよう。',tagline:'追跡 • 指名手配 • チェックポイント',fsHint:'ESCで全画面終了',bonus500:'連続ボーナス+500！',newSkin:'新車：',achUnlock:'実績：',license:'免停',caught:'警察に捕まった！',medName:'中級',skin_blue:'青',skin_red:'赤',skin_gold:'金',skin_black:'黒',skin_chrome:'クローム'},
+ar:{settings:'الإعدادات',music:'الموسيقى',sfx:'الواجهة',siren:'صفارة',engine:'محرك',crash:'اصطدامات',quality:'جرافيك',gfx:'جرافيك',qLow:'منخفضة',qMed:'متوسطة',qHigh:'عالية',qUltra:'فائقة',camera:'كاميرا',chase:'خلفية',cockpit:'سائق',camMid:'قريب',lang:'اللغة',bonus:'كود',bonusPh:'أدخل الكود…',redeem:'تفعيل',badCode:'كود خاطئ',coordBad:'الإحداثيات خارج الخريطة: ',garage:'مرآب',model:'موديل',color:'لون',resume:'استئناف',exit:'خروج',export:'حفظ',import:'تحميل',achT:'إنجازات',speed:'سرعة',kmh:'كم/س',score:'نقاط',cp:'نقطة تفتيش',lap:'لفة',police:'شرطة',m:' م',here:'هنا',scoreIs:'النقاط:',gameover:'انتهت اللعبة',retry:'إعادة',loading:'جارٍ التحميل…',ready:'جاهز! العب',play:'العب',distStart:'منطقة البداية',allCity:'أوديسا كلها',starPlus:'مطلوب! +1 نجمة.',starMinus:'-1 نجمة.',help:'W/S — وقود/فرامل، A/D — توجيه.<br>اجمع نقاط التفتيش. لا تلتقط النجوم. اهرب من الشرطة.',tagline:'مطاردة • مطلوب • نقاط تفتيش',fsHint:'ESC للخروج من ملء الشاشة',bonus500:'مكافأة +500!',newSkin:'سيارة جديدة: ',achUnlock:'إنجاز: ',license:'سحب الرخصة',caught:'أمسكت بك الشرطة!',medName:'متوسطة',skin_blue:'أزرق',skin_red:'أحمر',skin_gold:'ذهبي',skin_black:'أسود',skin_chrome:'كروم'},
+hi:{settings:'सेटिंग्स',music:'संगीत',sfx:'इंटरफ़ेस',siren:'सायरन',engine:'इंजन',crash:'टक्कर',quality:'ग्राफ़िक्स',gfx:'ग्राफ़िक्स',qLow:'निम्न',qMed:'मध्यम',qHigh:'उच्च',qUltra:'अल्ट्रा',camera:'कैमरा',chase:'पीछे',cockpit:'ड्राइवर',camMid:'नज़दीक',lang:'भाषा',bonus:'बोनस कोड',bonusPh:'कोड…',redeem:'रिडीम',badCode:'गलत कोड',coordBad:'निर्देशांक मानचित्र से बाहर हैं: ',garage:'गैराज',model:'मॉडल',color:'रंग',resume:'जारी रखें',exit:'बाहर निकलें',export:'सहेजें',import:'लोड',achT:'उपलब्धियां',speed:'गति',kmh:'किमी/घं',score:'स्कोर',cp:'चेकपॉइंट',lap:'लैप',police:'पुलिस',m:' मी',here:'यहाँ',scoreIs:'स्कोर:',gameover:'खेल खत्म',retry:'दोबारा',loading:'लोड हो रहा…',ready:'तैयार! खेलें',play:'खेलें',distStart:'शुरुआती जिला',allCity:'पूरा ओडेसा',starPlus:'वांछित! +1 स्टार.',starMinus:'-1 स्टार.',help:'W/S — गैस/ब्रेक, A/D — स्टीयरिंग।<br>चेकपॉइंट लें। स्टार न लें। पुलिस से बचें।',tagline:'पीछा • वांछित • चेकपॉइंट',fsHint:'फ़ुलस्क्रीन से ESC दबाकर निकलें',bonus500:'बोनस +500!',newSkin:'नई गाड़ी: ',achUnlock:'उपलब्धि: ',license:'लाइसेंस रद्द',caught:'पुलिस ने तुम्हें पकड़ लिया!',medName:'मध्यम',skin_blue:'नीली',skin_red:'लाल',skin_gold:'सुनहरी',skin_black:'काली',skin_chrome:'क्रोम',},
 };
 // ===== v50: extra i18n keys + Result wording =====
 try{
 const LX={
-uk:{gas:'газ',brake:'гальма',steer:'кермо',scoreIs:'Результат:',easyName:'Низька',hardName:'Висока',modeLabel:'Складність',diffTitle:'Різниця складності',diffText:'Низька: чекпоінт підсвічується на мінікарті та променем у небі, видно відстань і точну адресу з номером будинку. Висока: на мінікарті підсвітки немає, у грі лише кільце на землі без променя, відстань не показується — тільки адреса з номером будинку. Статистика ведеться окремо для кожного рівня.',helpBtn:'Допомога',helpTitle:'Допомога',helpText:'Керування: W/S або стрілки — газ/гальмо, A/D — кермо, C — камера, ESC — пауза/налаштування. Мета: збирай чекпоінти по порядку, уникай поліції та зіткнень. Зірки розшуку ростуть за порушення. Налаштування: музика, звуки, якість графіки, камера, мова, складність підсвітки чекпоінта, гараж (модель/колір), бонус-коди, збереження. Адреса чекпоінта завжди містить вулицю та найближчий номер будинку.',fbTitle:"Зворотний зв'язок",fbPh:'Опиши помилку або ідею…',sendBtn:'Надіслати',sentOk:'Дякуємо! Відгук збережено.'},
-en:{gas:'gas',brake:'brake',steer:'steering',scoreIs:'Result:',easyName:'Low',hardName:'High',modeLabel:'Difficulty',diffTitle:'Difficulty difference',diffText:'Low: checkpoint is highlighted on the minimap and with a sky beam, distance and exact address with house number are shown. High: no minimap highlight, only a ground ring without sky beam, no distance — only the address with house number. Stats are kept separately per level.',helpBtn:'Help',helpTitle:'Help',helpText:'Controls: W/S or arrows — gas/brake, A/D — steering, C — camera, ESC — pause/settings. Goal: collect checkpoints in order, avoid police and crashes. Wanted stars grow on violations. Settings: music, sounds, graphics quality, camera, language, checkpoint hint difficulty, garage (model/color), bonus codes, save slots. Checkpoint address always includes street and nearest house number.',fbTitle:'Feedback',fbPh:'Describe a bug or idea…',sendBtn:'Send',sentOk:'Thanks! Feedback saved.'},
-ru:{gas:'газ',brake:'тормоз',steer:'руль',scoreIs:'Результат:',easyName:'Низкая',hardName:'Высокая',modeLabel:'Сложность',diffTitle:'Разница сложности',diffText:'Низкая: чекпоинт подсвечивается на миникарте и лучом в небо, видны расстояние и точный адрес с номером дома. Высокая: подсветки на миникарте нет, в игре только кольцо на земле без луча, расстояние не показывается — только адрес с номером дома. Статистика ведётся отдельно для каждого уровня.',helpBtn:'Помощь',helpTitle:'Помощь',helpText:'Управление: W/S или стрелки — газ/тормоз, A/D — руль, C — камера, ESC — пауза/настройки. Цель: собирай чекпоинты по порядку, избегай полиции и столкновений. Звёзды розыска растут за нарушения. Настройки: музыка, звуки, качество графики, камера, язык, сложность подсветки чекпоинта, гараж (модель/цвет), бонус-коды, сохранения. Адрес чекпоинта всегда содержит улицу и ближайший номер дома.',fbTitle:'Обратная связь',fbPh:'Опиши ошибку или идею…',sendBtn:'Отправить',sentOk:'Спасибо! Отзыв сохранён.'},
-fr:{gas:'gaz',brake:'frein',steer:'direction',scoreIs:'Résultat :',easyName:'Basse',hardName:'Haute',modeLabel:'Difficulté',diffTitle:'Différence de difficulté',diffText:'Basse : checkpoint sur la mini-carte et faisceau dans le ciel, distance et adresse avec numéro affichées. Haute : pas de surlignage mini-carte, seulement un anneau au sol sans faisceau, pas de distance — adresse avec numéro uniquement. Stats séparées par niveau.',helpBtn:'Aide',helpTitle:'Aide',helpText:'Contrôles : W/S — gaz/frein, A/D — direction, C — caméra, ESC — pause. But : collecter les checkpoints, éviter la police. Adresse du checkpoint : rue + numéro le plus proche.',fbTitle:'Retour',fbPh:'Décris un bug ou une idée…',sendBtn:'Envoyer',sentOk:'Merci ! Avis enregistré.'},
-de:{gas:'Gas',brake:'Bremse',steer:'Lenkung',scoreIs:'Ergebnis:',easyName:'Niedrig',hardName:'Hoch',modeLabel:'Schwierigkeit',diffTitle:'Unterschied',diffText:'Niedrig: Checkpoint auf Minimap und Himmelsstrahl, Distanz und Adresse mit Hausnummer. Hoch: keine Minimap-Markierung, nur Bodenring ohne Strahl, keine Distanz — nur Adresse mit Hausnummer. Statistik getrennt pro Stufe.',helpBtn:'Hilfe',helpTitle:'Hilfe',helpText:'Steuerung: W/S — Gas/Bremse, A/D — Lenkung, C — Kamera, ESC — Pause. Ziel: Checkpoints sammeln, Polizei meiden. Checkpoint-Adresse: Straße + nächste Hausnummer.',fbTitle:'Feedback',fbPh:'Fehler oder Idee beschreiben…',sendBtn:'Senden',sentOk:'Danke! Gespeichert.'},
-es:{gas:'gas',brake:'freno',steer:'dirección',scoreIs:'Resultado:',easyName:'Baja',hardName:'Alta',modeLabel:'Dificultad',diffTitle:'Diferencia',diffText:'Baja: checkpoint en minimapa y haz al cielo, distancia y dirección con número. Alta: sin marca en minimapa, solo anillo en el suelo sin haz, sin distancia — solo dirección con número. Estadísticas separadas.',helpBtn:'Ayuda',helpTitle:'Ayuda',helpText:'Controles: W/S — gas/freno, A/D — dirección, C — cámara, ESC — pausa. Objetivo: recoge checkpoints, evita la policía. Dirección: calle + número más cercano.',fbTitle:'Contacto',fbPh:'Describe un error o idea…',sendBtn:'Enviar',sentOk:'¡Gracias! Guardado.'},
-it:{gas:'gas',brake:'freno',steer:'sterzo',scoreIs:'Risultato:',easyName:'Bassa',hardName:'Alta',modeLabel:'Difficoltà',diffTitle:'Differenza',diffText:'Bassa: checkpoint su minimappa e raggio in cielo, distanza e indirizzo con numero. Alta: nessun marker su minimappa, solo anello a terra senza raggio, nessuna distanza — solo indirizzo con numero. Statistiche separate.',helpBtn:'Aiuto',helpTitle:'Aiuto',helpText:'Comandi: W/S — gas/freno, A/D — sterzo, C — camera, ESC — pausa. Obiettivo: raccogli i checkpoint, evita la polizia. Indirizzo: via + numero più vicino.',fbTitle:'Feedback',fbPh:'Descrivi un bug o idea…',sendBtn:'Invia',sentOk:'Grazie! Salvato.'},
-zh:{gas:'油门',brake:'刹车',steer:'方向',scoreIs:'成绩：',easyName:'低',hardName:'高',modeLabel:'难度',diffTitle:'难度区别',diffText:'低：在小地图和天空光柱中高亮检查点，显示距离和带门牌号的地址。高：小地图无高亮，地面只有圆环无光柱，不显示距离，只显示带门牌号的地址。两种难度分别统计。',helpBtn:'帮助',helpTitle:'帮助',helpText:'操作：W/S—油门/刹车，A/D—方向，C—相机，ESC—暂停。目标：按顺序收集检查点，避开警察。检查点地址包含街道和最近门牌号。',fbTitle:'反馈',fbPh:'描述错误或建议…',sendBtn:'发送',sentOk:'谢谢！已保存。'},
-ja:{gas:'アクセル',brake:'ブレーキ',steer:'ハンドル',scoreIs:'結果：',easyName:'低',hardName:'高',modeLabel:'難易度',diffTitle:'難易度の違い',diffText:'低：ミニマップと空のビームで表示、距離と番地付き住所を表示。高：ミニマップ表示なし、地面のリングのみ（ビームなし）、距離なし、番地付き住所のみ。統計は別々に記録。',helpBtn:'ヘルプ',helpTitle:'ヘルプ',helpText:'操作：W/S—アクセル/ブレーキ、A/D—ハンドル、C—カメラ、ESC—一時停止。目標：チェックポイントを順に集め、警察を避ける。住所は通り＋最寄り番地。',fbTitle:'連絡',fbPh:'バグやアイデアを書く…',sendBtn:'送信',sentOk:'ありがとう！保存しました。'},
-ar:{gas:'وقود',brake:'فرامل',steer:'توجيه',scoreIs:'النتيجة:',easyName:'منخفضة',hardName:'عالية',modeLabel:'الصعوبة',diffTitle:'فرق الصعوبة',diffText:'منخفضة: نقطة التفتيش مضيئة على الخريطة المصغرة وشعاع للسماء، مع المسافة والعنوان برقم المبنى. عالية: بدون إضاءة على الخريطة، وحلقة أرضية فقط بدون شعاع، وبدون مسافة — العنوان برقم المبنى فقط. الإحصائيات منفصلة لكل مستوى.',helpBtn:'مساعدة',helpTitle:'مساعدة',helpText:'التحكم: W/S — وقود/فرامل، A/D — توجيه، C — كاميرا، ESC — إيقاف. الهدف: اجمع نقاط التفتيش بالترتيب وتجنب الشرطة. عنوان النقطة: شارع + أقرب رقم مبنى.',fbTitle:'تواصل',fbPh:'صف خطأ أو فكرة…',sendBtn:'إرسال',sentOk:'شكرا! تم الحفظ.'},
-hi:{gas:'गैस',brake:'ब्रेक',steer:'स्टीयरिंग',scoreIs:'परिणाम:',easyName:'कम',hardName:'उच्च',modeLabel:'कठिनाई',diffTitle:'अंतर',diffText:'कम: मिनीमैप पर हाइलाइट और आसमान में बीम, दूरी और मकान नंबर सहित पता। उच्च: मिनीमैप पर कोई हाइलाइट नहीं, सिर्फ ज़मीनी घेरा बिना बीम, दूरी नहीं — सिर्फ मकान नंबर सहित पता। आँकड़े अलग-अलग।',helpBtn:'सहायता',helpTitle:'सहायता',helpText:'नियंत्रण: W/S — गैस/ब्रेक, A/D — स्टीयरिंग, C — कैमरा, ESC — विराम। लक्ष्य: क्रम से चेकपॉइंट लें, पुलिस से बचें। पता: गली + निकटतम मकान नंबर।',fbTitle:'संपर्क',fbPh:'बग या विचार लिखें…',sendBtn:'भेजें',sentOk:'धन्यवाद! सहेजा गया।'}};
+uk:{gas:'газ',brake:'гальма',steer:'кермо',scoreIs:'Результат:',easyName:'Низька',hardName:'Висока',modeLabel:'Складність',diffTitle:'Різниця складності',diffText:'Низька: чекпоінт підсвічено на мінікарті й променем у небо, видно відстань і точну адресу з номером будинку. Середня: тільки точна адреса, без відстані й променя. Висока (експерт, лише скріншот місця) — скоро. Статистика окрема для кожного рівня.',helpBtn:'Допомога',helpTitle:'Допомога',helpText:'🚗 ОДЕСА: ВІЛЬНЕ ВОДІННЯ<br><br>Ласкаво просимо до великої віртуальної Одеси, де головна мета — не просто їхати швидше, а поступово опанувати все місто.<br><br>Досліджуйте вулиці, знаходьте чекпоінти, відкривайте новий транспорт і вчіться орієнтуватися без підказок. Що краще знаєте місто — то далі пройдете.<br><br>🎯 ГОЛОВНА МЕТА<br><br>Спочатку ваш персонаж іде пішки зі швидкістю 10 км/год. У місті розташовані численні чекпоінти: збирайте їх, щоб відкривати дедалі швидший транспорт. 10 чекпоінтів → новий транспорт → нова максимальна швидкість → нові можливості. Шлях — від звичайного бігу до літака. А коли всі чотири райони буде повністю освоєно, відкриється наступний етап — випробування всією Одесою.<br><br>🗺️ ЧОТИРИ РАЙОНИ<br><br>Місто поділено на чотири райони. Спочатку ви обираєте район старту — там ваші поточні чекпоінти. Кожен район має власну шкалу розвитку. Транспорт відкривається глобально, а швидкість прокачується локально в кожному районі, тож для повного проходження треба освоїти всі чотири.<br><br>🚦 ЧЕКПОІНТИ<br><br>Чекпоінти розкидано містом так, щоб змусити вас досліджувати Одесу, а не їздити одним знайомим маршрутом. На кожному етапі треба подолати певну кількість чекпоінтів на поточному транспорті — і відкриється наступний рівень.<br><br>🟢 ЗВИЧАЙНА СКЛАДНІСТЬ<br><br>Режим знайомства з грою: точний адрес, відстань до чекпоінта й добре помітний чекпоінт із яскравим сяйвом, видним здалеку.<br><br>🟠 СЕРЕДНЯ СКЛАДНІСТЬ<br><br>Підказок значно менше: тільки точний адрес у межах району. Без відстані, без далекого сяйва, без скріншотів. Орієнтуйтеся вулицями самі — режим змушує запам\'ятовувати місто.<br><br>🔴 ЕКСПЕРТНА СКЛАДНІСТЬ<br><br>Випробування для тих, хто вже добре знає місто: ні адреси, ні відстані, ні стрілки, ні сяйва. Тільки скріншот місця біля чекпоінта — подивіться й здогадайтеся, де це, а потім знайдіть самі.<br><br>🚶 ВІД БІГУ ДО ЛІТАКА<br><br>10 км/год — біг<br>20 км/год — ролики<br>30 км/год — електросамокат<br>40 км/год — електровелосипед<br>50 км/год — скутер<br>60 км/год — повільний автомобіль<br>70 км/год — швидкий автомобіль<br>80 км/год — повільний катер<br>90 км/год — автомобіль<br>100 км/год — автомобіль<br>110 км/год — повільний вертоліт<br>120 км/год — автомобіль<br>130 км/год — автомобіль<br>140 км/год — катер<br>150 км/год — автомобіль<br>160 км/год — мотоцикл<br>170 км/год — автомобіль<br>180 км/год — яхта<br>190 км/год — автомобіль<br>200 км/год — автомобіль<br>210 км/год — швидкий вертоліт<br>220 км/год — автомобіль<br>230 км/год — автомобіль<br>240 км/год — автомобіль<br>250 км/год — корабель<br>310 км/год — легкий літак<br>410 км/год — літак<br><br>🔓 НОВИЙ ТРАНСПОРТ<br><br>Новий транспорт — нагорода за етап: зібрали потрібну кількість чекпоінтів — їдете швидше. Але швидкість вимагає обережності, бо в місті діє система розшуку.<br><br>⭐ СИСТЕМА РОЗШУКУ<br><br>За небезпечні зіткнення й пошкодження міста — зірки розшуку, максимум 10: зіткнення з авто й будівлями на швидкості, збиті світлофори й дерева. До 30 км/год зірок немає — спокійно освоюйте місто на повільних рівнях.<br><br>🚔 ПОЛІЦЕЙСЬКА ПОГОНЯ<br><br>Що більше етапів пройдено — то більше поліцейських машин на карті. Без зірок вони не чіпають, а зі зірками починають переслідування: тікайте або не попадайтесь.<br><br>⚠️ ЯКЩО ПОЛІЦІЯ СПІЙМАЛА<br><br>Догнали з активним розшуком — мінус один рівень транспорту (наприклад, мотоцикл 160 км/год → автомобіль 150 км/год). Транспорт треба не лише відкрити, а й зберегти.<br><br>🚦 ДОТРИМУЙТЕСЯ ПРАВИЛ<br><br>Що швидший транспорт — то вища ціна помилки: аварія → зірки → поліція → втрата рівня. Іноді розумніше скинути швидкість на складній ділянці.<br><br>🌆 ЧОМУ ТРЕБА ВИВЧАТИ МІСТО<br><br>Чекпоінти змусять відкривати нові вулиці, перехрестя й короткі шляхи — це знання знадобиться на середній і експертній складності.<br><br>🏁 ПОВНЕ ОСВОЄННЯ РАЙОНІВ<br><br>Пройшли всі райони на максимум — відкривається вся карта Одеси: тепер випробування цілого міста.<br><br>⚡ ГЛОБАЛЬНА ПРОКАЧКА<br><br>За кожне повне коло всією картою +5% до максимальної швидкості: 100% → 105% → … → 200%. Останній літак — не кінець, а початок боротьби за рекорди.<br><br>🏆 ПІСЛЯ ПРОХОДЖЕННЯ<br><br>Рекорди, глобальна швидкість, маршрути всією картою, перевірка знань на складних рівнях, різні види транспорту, їзда без поліції на хвості, вільне дослідження Одеси.<br><br>🧠 ТРИ РІВНІ ЗНАННЯ МІСТА<br><br>🟢 Звичайний: адреса + відстань + видимий чекпоінт — вивчаєте місто. 🟠 Середній: тільки точна адреса — маєте знати, де шукати. 🔴 Експерт: тільки скріншот — впізнайте місце на вигляд.<br><br>🎯 КІНЦЕВА МЕТА<br><br>Шлях: біг 10 км/год → автомобілі → мотоцикли → катери й яхти → вертольоти → літаки → чотири райони → вся Одеса → швидкість 200% → власні рекорди. Головне — знати місто так добре, щоб навігація більше не знадобилася. Швидкість дає перевагу, знання міста — напрям, обережність — зберігає транспорт. Успіхів на вулицях Одеси!<br><br>Керування: W/S або стрілки — газ/гальмо, A/D — кермо, C — камера, M — масштаб мінікарти, ESC — пауза/налаштування.',fbTitle:"Зворотний зв'язок",fbPh:'Опиши помилку або ідею…',sendBtn:'Надіслати',sentOk:'Дякуємо! Відгук збережено.'},
+en:{gas:'gas',brake:'brake',steer:'steering',scoreIs:'Result:',easyName:'Low',hardName:'High',modeLabel:'Difficulty',diffTitle:'Difficulty difference',diffText:'Low: checkpoint highlighted on the minimap and with a sky beam, distance and exact address with house number. Medium: exact address only, no distance or beam. High (expert, place screenshot only) — coming soon. Stats are kept separately per level.',helpBtn:'Help',helpTitle:'Help',helpText:'🚗 ODESA: FREE DRIVING<br><br>Welcome to big virtual Odesa, where the goal is not just to drive faster but to gradually master the whole city.<br><br>Explore streets, find checkpoints, unlock new transport and learn to navigate without hints. The better you know the city, the further you get.<br><br>🎯 MAIN GOAL<br><br>Your character starts on foot at 10 km/h. Checkpoints are scattered around the city: collect them to unlock faster and faster transport. 10 checkpoints → new transport → new top speed → new possibilities. The road leads from running to a plane. And once all four districts are fully mastered, the next stage opens — the whole-Odesa trial.<br><br>🗺️ FOUR DISTRICTS<br><br>The city is split into four districts. First you pick a starting district — your current checkpoints are there. Each district has its own progression. Transport unlocks globally, but speed is leveled locally in each district, so full completion needs all four.<br><br>🚦 CHECKPOINTS<br><br>Checkpoints are placed to make you explore Odesa instead of driving one familiar route. At each stage clear a set number of checkpoints on current transport to unlock the next level.<br><br>🟢 LOW DIFFICULTY<br><br>Get-to-know mode: exact address, distance to checkpoint and a bright, far-visible glowing checkpoint.<br><br>🟠 MEDIUM DIFFICULTY<br><br>Far fewer hints: exact address within the district only. No distance, no distant glow, no screenshots. Navigate the streets yourself — this mode makes you memorize the city.<br><br>🔴 EXPERT DIFFICULTY<br><br>A trial for those who already know the city well: no address, no distance, no arrow, no glow. Only a screenshot of the spot near the checkpoint — look at it, guess where it is, then find it yourself.<br><br>🚶 FROM RUNNING TO PLANE<br><br>10 km/h — running<br>20 km/h — rollerblades<br>30 km/h — e-scooter<br>40 km/h — e-bike<br>50 km/h — moped<br>60 km/h — slow car<br>70 km/h — fast car<br>80 km/h — slow boat<br>90 km/h — car<br>100 km/h — car<br>110 km/h — slow helicopter<br>120 km/h — car<br>130 km/h — car<br>140 km/h — boat<br>150 km/h — car<br>160 km/h — motorcycle<br>170 km/h — car<br>180 km/h — yacht<br>190 km/h — car<br>200 km/h — car<br>210 km/h — fast helicopter<br>220 km/h — car<br>230 km/h — car<br>240 km/h — car<br>250 km/h — ship<br>310 km/h — light plane<br>410 km/h — plane<br><br>🔓 NEW TRANSPORT<br><br>New transport is the reward for a stage: collect enough checkpoints and you go faster. But speed demands caution, because the wanted system is watching.<br><br>⭐ WANTED SYSTEM<br><br>Dangerous crashes and city damage earn wanted stars, max 10: car and building hits at speed, downed traffic lights and trees. Under 30 km/h no stars — learn the city calmly on slow levels.<br><br>🚔 POLICE CHASE<br><br>More stages cleared means more police cars on the map. Without stars they leave you alone, but with stars the chase begins: escape or don\'t get caught.<br><br>⚠️ IF POLICE CATCH YOU<br><br>Caught with an active wanted level costs one transport level (e.g. 160 km/h motorcycle → 150 km/h car). Transport must be kept, not just unlocked.<br><br>🚦 FOLLOW THE RULES<br><br>The faster the transport, the higher the price of error: crash → stars → police → lost level. Sometimes wiser to slow down on a tricky section.<br><br>🌆 WHY LEARN THE CITY<br><br>Checkpoints will open new streets, crossings and shortcuts for you — that knowledge is what medium and expert difficulties demand.<br><br>🏁 FULL DISTRICT MASTERY<br><br>Max out all districts to unlock the whole Odesa map: now the trial is the entire city.<br><br>⚡ GLOBAL UPGRADE<br><br>Every full lap of the whole map gives +5% max speed: 100% → 105% → … → 200%. The last plane is not the end, but the start of the record hunt.<br><br>🏆 AFTER COMPLETION<br><br>Records, global speed, full-map routes, knowledge checks on hard levels, different vehicles, driving fast without police on your tail, free Odesa roaming.<br><br>🧠 THREE LEVELS OF CITY KNOWLEDGE<br><br>🟢 Low: address + distance + visible checkpoint — you learn the city. 🟠 Medium: exact address only — you must know where to look. 🔴 Expert: screenshot only — recognize the place by sight.<br><br>🎯 FINAL GOAL<br><br>The road: running 10 km/h → cars → motorcycles → boats and yachts → helicopters → planes → four districts → all Odesa → 200% speed → own records. Above all — know the city so well you no longer need navigation. Speed gives advantage, city knowledge gives direction, caution keeps your transport. Good luck on the streets of Odesa!<br><br>Controls: W/S or arrows — gas/brake, A/D — steering, C — camera, M — minimap zoom, ESC — pause/settings.',fbTitle:'Feedback',fbPh:'Describe a bug or idea…',sendBtn:'Send',sentOk:'Thanks! Feedback saved.'},
+ru:{gas:'газ',brake:'тормоз',steer:'руль',scoreIs:'Результат:',easyName:'Низкая',hardName:'Высокая',modeLabel:'Сложность',diffTitle:'Разница сложности',diffText:'Низкая: чекпоинт подсвечен на миникарте и лучом в небо, видны расстояние и точный адрес с номером дома. Средняя: только точный адрес, без расстояния и луча. Высокая (эксперт, только скриншот места) — скоро. Статистика отдельная для каждого уровня.',helpBtn:'Помощь',helpTitle:'Помощь',helpText:'🚗 ОДЕССА: СВОБОДНОЕ ВОЖДЕНИЕ<br><br>Добро пожаловать в большую виртуальную Одессу, где главная цель — не просто ехать быстрее, а постепенно освоить весь город.<br><br>Исследуйте улицы, находите чекпоинты, открывайте новый транспорт и учитесь ориентироваться без подсказок. Чем лучше вы знаете город — тем дальше сможете продвинуться.<br><br>🎯 ГЛАВНАЯ ЦЕЛЬ<br><br>В начале игры ваш персонаж передвигается пешком со скоростью 10 км/ч. В городе расположены многочисленные чекпоинты: собирайте их, чтобы открывать всё более быстрый транспорт. 10 чекпоинтов → новый транспорт → новая максимальная скорость → новые возможности. Путь — от обычного бега до самолёта. А когда все четыре района будут полностью освоены, откроется следующий этап — испытание всей Одессой.<br><br>🗺️ ЧЕТЫРЕ РАЙОНА<br><br>Город разделён на четыре района. Сначала вы выбираете стартовый район — там ваши текущие чекпоинты. У каждого района своя шкала развития. Транспорт открывается глобально, а скорость прокачивается локально в каждом районе, поэтому для полного прохождения нужно освоить все четыре.<br><br>🚦 ЧЕКПОИНТЫ<br><br>Чекпоинты распределены так, чтобы заставить вас исследовать Одессу, а не ездить одним знакомым маршрутом. На каждом этапе преодолейте нужное число чекпоинтов на текущем транспорте — откроется следующий уровень.<br><br>🟢 ОБЫЧНАЯ СЛОЖНОСТЬ<br><br>Режим знакомства: точный адрес, расстояние до чекпоинта и хорошо заметный чекпоинт с ярким свечением, видным издалека.<br><br>🟠 СРЕДНЯЯ СЛОЖНОСТЬ<br><br>Подсказок значительно меньше: только точный адрес в пределах района. Без расстояния, без дальнего свечения, без скриншотов. Ориентируйтесь по улицам сами — режим заставляет запоминать город.<br><br>🔴 ЭКСПЕРТНАЯ СЛОЖНОСТЬ<br><br>Испытание для тех, кто уже хорошо знает город: ни адреса, ни расстояния, ни стрелки, ни свечения. Только скриншот места возле чекпоинта — посмотрите, догадайтесь где это, и найдите сами.<br><br>🚶 ОТ БЕГА ДО САМОЛЁТА<br><br>10 км/ч — бег<br>20 км/ч — ролики<br>30 км/ч — электросамокат<br>40 км/ч — электровелосипед<br>50 км/ч — скутер<br>60 км/ч — медленный автомобиль<br>70 км/ч — быстрый автомобиль<br>80 км/ч — медленный катер<br>90 км/ч — автомобиль<br>100 км/ч — автомобиль<br>110 км/ч — медленный вертолёт<br>120 км/ч — автомобиль<br>130 км/ч — автомобиль<br>140 км/ч — катер<br>150 км/ч — автомобиль<br>160 км/ч — мотоцикл<br>170 км/ч — автомобиль<br>180 км/ч — яхта<br>190 км/ч — автомобиль<br>200 км/ч — автомобиль<br>210 км/ч — быстрый вертолёт<br>220 км/ч — автомобиль<br>230 км/ч — автомобиль<br>240 км/ч — автомобиль<br>250 км/ч — корабль<br>310 км/ч — лёгкий самолёт<br>410 км/ч — самолёт<br><br>🔓 НОВЫЙ ТРАНСПОРТ<br><br>Новый транспорт — награда за этап: собрали нужное число чекпоинтов — едете быстрее. Но скорость требует осторожности, ведь в городе действует система розыска.<br><br>⭐ СИСТЕМА РОЗЫСКА<br><br>За опасные столкновения и повреждение города — звёзды розыска, максимум 10: столкновения с авто и зданиями на скорости, сбитые светофоры и деревья. До 30 км/ч звёзд нет — спокойно осваивайте город на медленных уровнях.<br><br>🚔 ПОЛИЦЕЙСКАЯ ПОГОНЯ<br><br>Чем больше этапов пройдено — тем больше полицейских машин на карте. Без звёзд не трогают, а со звёздами начинается преследование: уходите или не попадитесь.<br><br>⚠️ ЕСЛИ ПОЛИЦИЯ ПОЙМАЕТ ВАС<br><br>Поймали с активным розыском — минус один уровень транспорта (например, мотоцикл 160 км/ч → автомобиль 150 км/ч). Транспорт нужно не только открыть, но и сохранить.<br><br>🚦 СОБЛЮДАЙТЕ ПРАВИЛА<br><br>Чем быстрее транспорт — тем выше цена ошибки: авария → звёзды → полиция → потеря уровня. Иногда разумнее сбросить скорость на сложном участке.<br><br>🌆 ПОЧЕМУ НУЖНО ИЗУЧАТЬ ГОРОД<br><br>Чекпоинты откроют новые улицы, перекрёстки и короткие пути — это знание и спросят средняя и экспертная сложности.<br><br>🏁 ПОЛНОЕ ОСВОЕНИЕ РАЙОНОВ<br><br>Прошли все районы на максимум — открылась вся карта Одессы: теперь испытание целого города.<br><br>⚡ ГЛОБАЛЬНАЯ ПРОКАЧКА<br><br>За каждый полный круг всей картой +5% к максимальной скорости: 100% → 105% → … → 200%. Последний самолёт — не конец, а начало борьбы за рекорды.<br><br>🏆 ПОСЛЕ ПРОХОЖДЕНИЯ<br><br>Рекорды, глобальная скорость, маршруты по всей карте, проверка знаний на сложных уровнях, разный транспорт, быстрая езда без полиции на хвосте, свободное исследование Одессы.<br><br>🧠 ТРИ УРОВНЯ ЗНАНИЯ ГОРОДА<br><br>🟢 Обычный: адрес + расстояние + видимый чекпоинт — изучаете город. 🟠 Средний: только точный адрес — должны знать, где искать. 🔴 Эксперт: только скриншот — узнайте место на вид.<br><br>🎯 КОНЕЧНАЯ ЦЕЛЬ<br><br>Путь: бег 10 км/ч → автомобили → мотоциклы → катера и яхты → вертолёты → самолёты → четыре района → вся Одесса → скорость 200% → собственные рекорды. Главное — знать город так хорошо, чтобы навигация больше не понадобилась. Скорость даёт преимущество, знание города — направление, осторожность — сохраняет транспорт. Удачи на улицах Одессы!<br><br>Управление: W/S или стрелки — газ/тормоз, A/D — руль, C — камера, M — масштаб миникарты, ESC — пауза/настройки.',fbTitle:'Обратная связь',fbPh:'Опиши ошибку или идею…',sendBtn:'Отправить',sentOk:'Спасибо! Отзыв сохранён.'},
+fr:{gas:'gaz',brake:'frein',steer:'direction',scoreIs:'Résultat :',easyName:'Basse',hardName:'Haute',modeLabel:'Difficulté',diffTitle:'Différence de difficulté',diffText:'Basse : checkpoint sur la mini-carte et faisceau dans le ciel, distance et adresse exacte avec numéro. Moyenne : adresse exacte uniquement, sans distance ni faisceau. Haute (expert, capture du lieu uniquement) — bientôt. Statistiques séparées par niveau.',helpBtn:'Aide',helpTitle:'Aide',helpText:'🚗 ODESSA : CONDUITE LIBRE<br><br>Bienvenue dans la grande Odessa virtuelle, où le but n\'est pas seulement de rouler plus vite, mais de maîtriser peu à peu toute la ville.<br><br>Explorez les rues, trouvez les checkpoints, débloquez de nouveaux véhicules et apprenez à naviguer sans aide. Mieux vous connaissez la ville, plus vous irez loin.<br><br>🎯 OBJECTIF PRINCIPAL<br><br>Votre personnage commence à pied à 10 km/h. Des checkpoints sont dispersés dans la ville : collectez-les pour débloquer des véhicules toujours plus rapides. 10 checkpoints → nouveau véhicule → nouvelle vitesse max → nouvelles possibilités. La route mène de la course à pied à l\'avion. Et quand les quatre quartiers seront maîtrisés, l\'étape suivante s\'ouvre — le défi de toute Odessa.<br><br>🗺️ QUATRE QUARTIERS<br><br>La ville est divisée en quatre quartiers. D\'abord vous choisissez un quartier de départ — vos checkpoints actuels y sont. Chaque quartier a sa progression. Les véhicules se débloquent globalement, mais la vitesse se monte localement dans chaque quartier : il faut donc les quatre pour tout finir.<br><br>🚦 CHECKPOINTS<br><br>Les checkpoints sont placés pour vous faire explorer Odessa plutôt que suivre un seul trajet connu. À chaque étape, validez le nombre requis sur le véhicule actuel pour débloquer le niveau suivant.<br><br>🟢 DIFFICULTÉ BASSE<br><br>Mode découverte : adresse exacte, distance du checkpoint et checkpoint bien visible avec un éclat vu de loin.<br><br>🟠 DIFFICULTÉ MOYENNE<br><br>Bien moins d\'aides : adresse exacte dans le quartier uniquement. Ni distance, ni éclat lointain, ni captures. Orientez-vous seul — ce mode force à mémoriser la ville.<br><br>🔴 DIFFICULTÉ EXPERT<br><br>Défi pour ceux qui connaissent déjà bien la ville : ni adresse, ni distance, ni flèche, ni éclat. Seulement une capture du lieu près du checkpoint — regardez, devinez où c\'est, puis trouvez-le vous-même.<br><br>🚶 DE LA COURSE À L\'AVION<br><br>10 km/h — course<br>20 km/h — rollers<br>30 km/h — trottinette électrique<br>40 km/h — vélo électrique<br>50 km/h — scooter<br>60 km/h — voiture lente<br>70 km/h — voiture rapide<br>80 km/h — bateau lent<br>90 km/h — voiture<br>100 km/h — voiture<br>110 km/h — hélicoptère lent<br>120 km/h — voiture<br>130 km/h — voiture<br>140 km/h — bateau<br>150 km/h — voiture<br>160 km/h — moto<br>170 km/h — voiture<br>180 km/h — yacht<br>190 km/h — voiture<br>200 km/h — voiture<br>210 km/h — hélicoptère rapide<br>220 km/h — voiture<br>230 km/h — voiture<br>240 km/h — voiture<br>250 km/h — navire<br>310 km/h — avion léger<br>410 km/h — avion<br><br>🔓 NOUVEAU VÉHICULE<br><br>Un nouveau véhicule récompense l\'étape : assez de checkpoints et vous allez plus vite. Mais la vitesse exige de la prudence, car la recherche veille.<br><br>⭐ RECHERCHE<br><br>Collisions dangereuses et dégâts en ville valent des étoiles de recherche, max 10 : voitures et bâtiments percutés à vitesse, feux et arbres renversés. Sous 30 km/h pas d\'étoiles — apprenez la ville tranquille aux niveaux lents.<br><br>🚔 POURSUITE POLICIÈRE<br><br>Plus d\'étapes validées, plus de voitures de police sur la carte. Sans étoiles on vous laisse, avec étoiles la poursuite commence : fuyez ou ne vous faites pas prendre.<br><br>⚠️ SI LA POLICE VOUS ATTRAPE<br><br>Attrapé avec recherche active : moins un niveau de véhicule (ex. moto 160 km/h → voiture 150 km/h). Un véhicule se garde, pas seulement se débloque.<br><br>🚦 RESPECTEZ LES RÈGLES<br><br>Plus le véhicule est rapide, plus l\'erreur coûte cher : accident → étoiles → police → niveau perdu. Parfois mieux vaut ralentir sur un passage délicat.<br><br>🌆 POURQUOI APPRENDRE LA VILLE<br><br>Les checkpoints ouvriront rues, carrefours et raccourcis — c\'est ce savoir qu\'exigeront les difficultés moyenne et expert.<br><br>🏁 MAÎTRISE DES QUARTIERS<br><br>Quartiers maxés partout : toute la carte d\'Odessa se débloque, le défi devient la ville entière.<br><br>⚡ PROGRESSION GLOBALE<br><br>Chaque tour complet de toute la carte donne +5% de vitesse max : 100% → 105% → … → 200%. Le dernier avion n\'est pas la fin, mais le début de la chasse aux records.<br><br>🏆 APRÈS LA FIN<br><br>Records, vitesse globale, trajets sur toute la carte, tests de connaissance aux niveaux durs, véhicules variés, rouler vite sans police aux trousses, Odessa libre.<br><br>🧠 TROIS NIVEAUX DE CONNAISSANCE<br><br>🟢 Bas : adresse + distance + checkpoint visible — vous apprenez la ville. 🟠 Moyen : adresse exacte uniquement — vous devez savoir où chercher. 🔴 Expert : capture uniquement — reconnaissez le lieu à vue.<br><br>🎯 BUT FINAL<br><br>La route : course 10 km/h → voitures → motos → bateaux et yachts → hélicoptères → avions → quatre quartiers → toute Odessa → vitesse 200% → propres records. Surtout — connaître la ville si bien que la navigation devient inutile. La vitesse donne l\'avantage, la ville donne la direction, la prudence garde le véhicule. Bonne chance dans les rues d\'Odessa!<br><br>Contrôles : W/S ou flèches — gaz/frein, A/D — direction, C — caméra, M — zoom mini-carte, ESC — pause/réglages.',fbTitle:'Retour',fbPh:'Décris un bug ou une idée…',sendBtn:'Envoyer',sentOk:'Merci ! Avis enregistré.'},
+de:{gas:'Gas',brake:'Bremse',steer:'Lenkung',scoreIs:'Ergebnis:',easyName:'Niedrig',hardName:'Hoch',modeLabel:'Schwierigkeit',diffTitle:'Unterschied',diffText:'Niedrig: Checkpoint auf Minimap und Himmelsstrahl, Distanz und genaue Adresse mit Hausnummer. Mittel: nur genaue Adresse, keine Distanz, kein Strahl. Hoch (Experte, nur Screenshot des Ortes) — bald. Statistik getrennt pro Stufe.',helpBtn:'Hilfe',helpTitle:'Hilfe',helpText:'🚗 ODESA: FREIES FAHREN<br><br>Willkommen im großen virtuellen Odesa, wo es nicht nur darum geht, schneller zu fahren, sondern die ganze Stadt nach und nach zu beherrschen.<br><br>Erkunde Straßen, finde Checkpoints, schalte neue Fahrzeuge frei und lerne, dich ohne Hilfen zu orientieren. Je besser du die Stadt kennst, desto weiter kommst du.<br><br>🎯 HAUPTZIEL<br><br>Deine Figur startet zu Fuß mit 10 km/h. Checkpoints sind in der Stadt verteilt: sammle sie, um immer schnellere Fahrzeuge freizuschalten. 10 Checkpoints → neues Fahrzeug → neues Topspeed → neue Möglichkeiten. Der Weg führt vom Laufen zum Flugzeug. Und wenn alle vier Bezirke voll gemeistert sind, öffnet sich die nächste Stufe — die Prüfung ganz Odesas.<br><br>🗺️ VIER BEZIRKE<br><br>Die Stadt ist in vier Bezirke geteilt. Zuerst wählst du einen Startbezirk — dort sind deine aktuellen Checkpoints. Jeder Bezirk hat eigene Entwicklung. Fahrzeuge werden global freigeschaltet, Tempo aber lokal in jedem Bezirk gelevelt — für alles brauchst du alle vier.<br><br>🚦 CHECKPOINTS<br><br>Checkpoints liegen so, dass du Odesa erforschen musst statt eine bekannte Route zu fahren. Pro Stufe schaffe die nötige Zahl Checkpoints mit dem aktuellen Fahrzeug — dann öffnet sich das nächste Level.<br><br>🟢 NIEDRIG<br><br>Kennenlernmodus: genaue Adresse, Distanz zum Checkpoint und gut sichtbarer, weithin leuchtender Checkpoint.<br><br>🟠 MITTEL<br><br>Deutlich weniger Hilfen: nur die genaue Adresse im Bezirk. Keine Distanz, kein fernes Leuchten, keine Screenshots. Orientiere dich selbst — dieser Modus zwingt dich, dir die Stadt zu merken.<br><br>🔴 EXPERTE<br><br>Prüfung für alle, die die Stadt schon gut kennen: keine Adresse, keine Distanz, kein Pfeil, kein Leuchten. Nur ein Screenshot der Stelle am Checkpoint — schau ihn an, rate wo das ist, und finde es selbst.<br><br>🚶 VOM LAUFEN ZUM FLUGZEUG<br><br>10 km/h — Laufen<br>20 km/h — Inliner<br>30 km/h — E-Scooter<br>40 km/h — E-Bike<br>50 km/h — Moped<br>60 km/h — langsames Auto<br>70 km/h — schnelles Auto<br>80 km/h — langsames Boot<br>90 km/h — Auto<br>100 km/h — Auto<br>110 km/h — langsamer Hubschrauber<br>120 km/h — Auto<br>130 km/h — Auto<br>140 km/h — Boot<br>150 km/h — Auto<br>160 km/h — Motorrad<br>170 km/h — Auto<br>180 km/h — Yacht<br>190 km/h — Auto<br>200 km/h — Auto<br>210 km/h — schneller Hubschrauber<br>220 km/h — Auto<br>230 km/h — Auto<br>240 km/h — Auto<br>250 km/h — Schiff<br>310 km/h — Leichtflugzeug<br>410 km/h — Flugzeug<br><br>🔓 NEUES FAHRZEUG<br><br>Ein neues Fahrzeug belohnt die Stufe: genug Checkpoints gesammelt und du wirst schneller. Doch Tempo verlangt Vorsicht, denn die Fahndung läuft.<br><br>⭐ FAHNDUNG<br><br>Gefährliche Crashs und Stadtschäden geben Fahndungssterne, max 10: Auto- und Gebäudetreffer bei Tempo, umgefahrene Ampeln und Bäume. Unter 30 km/h keine Sterne — lerne die Stadt ruhig auf langsamen Levels.<br><br>🚔 POLIZEIJAGD<br><br>Je mehr Stufen geschafft, desto mehr Polizeiautos auf der Karte. Ohne Sterne lassen sie dich, mit Sternen beginnt die Verfolgung: entkomme oder lass dich nicht erwischen.<br><br>⚠️ WENN DIE POLIZEI DICH SCHNAPPT<br><br>Geschnappt mit aktiver Fahndung kostet ein Fahrzeuglevel (z.B. 160-km/h-Motorrad → 150-km/h-Auto). Fahrzeuge muss man behalten, nicht nur freischalten.<br><br>🚦 HALTE DIE REGELN EIN<br><br>Je schneller das Fahrzeug, desto teurer der Fehler: Unfall → Sterne → Polizei → Level weg. Manchmal klüger, auf heiklen Stellen Tempo rauszunehmen.<br><br>🌆 WARUM DIE STADT LERNEN<br><br>Checkpoints öffnen neue Straßen, Kreuzungen und Abkürzungen — genau dieses Wissen verlangen Mittel und Experte.<br><br>🏁 VOLLE BEZIRKSMEISTERSCHAFT<br><br>Alle Bezirke auf Max: die ganze Odesa-Karte öffnet sich — jetzt prüft dich die ganze Stadt.<br><br>⚡ GLOBALES LEVELN<br><br>Jede volle Runde über die ganze Karte gibt +5% Topspeed: 100% → 105% → … → 200%. Das letzte Flugzeug ist nicht das Ende, sondern der Start der Rekordjagd.<br><br>🏆 NACH DEM ZIEL<br><br>Rekorde, globales Tempo, Routen über die ganze Karte, Wissenstests auf harten Levels, verschiedene Fahrzeuge, schnell fahren ohne Polizei am Heck, freies Odesa.<br><br>🧠 DREI STUFEN STADTWISSEN<br><br>🟢 Niedrig: Adresse + Distanz + sichtbarer Checkpoint — du lernst die Stadt. 🟠 Mittel: nur genaue Adresse — du musst wissen, wo suchen. 🔴 Experte: nur Screenshot — erkenne den Ort am Anblick.<br><br>🎯 ENDZIEL<br><br>Der Weg: Laufen 10 km/h → Autos → Motorräder → Boote und Yachten → Hubschrauber → Flugzeuge → vier Bezirke → ganz Odesa → 200% Tempo → eigene Rekorde. Vor allem — kenne die Stadt so gut, dass du kein Navi mehr brauchst. Tempo gibt Vorteil, Stadtwissen gibt Richtung, Vorsicht behält das Fahrzeug. Viel Glück auf Odesas Straßen!<br><br>Steuerung: W/S oder Pfeile — Gas/Bremse, A/D — Lenkung, C — Kamera, M — Minimap-Zoom, ESC — Pause/Einstellungen.',fbTitle:'Feedback',fbPh:'Fehler oder Idee beschreiben…',sendBtn:'Senden',sentOk:'Danke! Gespeichert.'},
+es:{gas:'gas',brake:'freno',steer:'dirección',scoreIs:'Resultado:',easyName:'Baja',hardName:'Alta',modeLabel:'Dificultad',diffTitle:'Diferencia',diffText:'Baja: checkpoint en minimapa y haz al cielo, distancia y dirección exacta con número. Media: solo dirección exacta, sin distancia ni haz. Alta (experto, solo captura del lugar) — próximamente. Estadísticas separadas por nivel.',helpBtn:'Ayuda',helpTitle:'Ayuda',helpText:'🚗 ODESA: CONDUCCIÓN LIBRE<br><br>Bienvenido a la gran Odesa virtual, donde la meta no es solo ir más rápido, sino dominar poco a poco toda la ciudad.<br><br>Explora calles, encuentra checkpoints, desbloquea transporte nuevo y aprende a orientarte sin ayudas. Cuanto mejor conozcas la ciudad, más lejos llegarás.<br><br>🎯 META PRINCIPAL<br><br>Tu personaje empieza a pie a 10 km/h. Hay numerosos checkpoints por la ciudad: recógelos para desbloquear transporte cada vez más rápido. 10 checkpoints → transporte nuevo → nueva velocidad máxima → nuevas posibilidades. El camino va de correr al avión. Y cuando los cuatro distritos estén dominados, se abre la etapa siguiente — el reto de toda Odesa.<br><br>🗺️ CUATRO DISTRITOS<br><br>La ciudad está dividida en cuatro distritos. Primero eliges un distrito inicial — allí están tus checkpoints actuales. Cada distrito tiene su progresión. El transporte se desbloquea globalmente, pero la velocidad se sube localmente en cada distrito: para completarlo todo necesitas los cuatro.<br><br>🚦 CHECKPOINTS<br><br>Los checkpoints están puestos para obligarte a explorar Odesa en vez de repetir una ruta conocida. En cada etapa supera el número necesario con el transporte actual y se abrirá el siguiente nivel.<br><br>🟢 DIFICULTAD BAJA<br><br>Modo de contacto: dirección exacta, distancia al checkpoint y un checkpoint bien visible con brillo visto de lejos.<br><br>🟠 DIFICULTAD MEDIA<br><br>Muchas menos ayudas: solo la dirección exacta dentro del distrito. Sin distancia, sin brillo lejano, sin capturas. Oriéntate tú por las calles — este modo te obliga a memorizar la ciudad.<br><br>🔴 DIFICULTAD EXPERTA<br><br>Prueba para quien ya conoce bien la ciudad: sin dirección, sin distancia, sin flecha, sin brillo. Solo una captura del lugar junto al checkpoint — mírala, adivina dónde es y encuéntralo tú.<br><br>🚶 DE CORRER AL AVIÓN<br><br>10 km/h — correr<br>20 km/h — patines<br>30 km/h — patinete eléctrico<br>40 km/h — bici eléctrica<br>50 km/h — ciclomotor<br>60 km/h — coche lento<br>70 km/h — coche rápido<br>80 km/h — lancha lenta<br>90 km/h — coche<br>100 km/h — coche<br>110 km/h — helicóptero lento<br>120 km/h — coche<br>130 km/h — coche<br>140 km/h — lancha<br>150 km/h — coche<br>160 km/h — moto<br>170 km/h — coche<br>180 km/h — yate<br>190 km/h — coche<br>200 km/h — coche<br>210 km/h — helicóptero rápido<br>220 km/h — coche<br>230 km/h — coche<br>240 km/h — coche<br>250 km/h — barco<br>310 km/h — avioneta<br>410 km/h — avión<br><br>🔓 TRANSPORTE NUEVO<br><br>El transporte nuevo premia la etapa: bastantes checkpoints y vas más rápido. Pero la velocidad exige cuidado, porque la búsqueda vigila.<br><br>⭐ BÚSQUEDA<br><br>Choques peligrosos y daños a la ciudad dan estrellas de búsqueda, máx 10: choques con coches y edificios a velocidad, semáforos y árboles derribados. Hasta 30 km/h no hay estrellas — aprende la ciudad tranquilo en niveles lentos.<br><br>🚔 PERSECUCIÓN POLICIAL<br><br>Más etapas superadas, más coches de policía en el mapa. Sin estrellas no te molestan, con estrellas empieza la persecución: escapa o no te dejes pillar.<br><br>⚠️ SI LA POLICÍA TE ATRAPA<br><br>Atrapado con búsqueda activa: menos un nivel de transporte (ej. moto 160 km/h → coche 150 km/h). El transporte hay que conservarlo, no solo abrirlo.<br><br>🚦 RESPETA LAS NORMAS<br><br>Cuanto más rápido el transporte, más caro el error: accidente → estrellas → policía → nivel perdido. A veces conviene aflojar en un tramo difícil.<br><br>🌆 POR QUÉ ESTUDIAR LA CIUDAD<br><br>Los checkpoints abrirán calles, cruces y atajos nuevos — ese saber lo exigirán las dificultades media y experta.<br><br>🏁 DOMINIO DE DISTRITOS<br><br>Distritos al máximo: se abre todo el mapa de Odesa, el reto ya es la ciudad entera.<br><br>⚡ MEJORA GLOBAL<br><br>Cada vuelta completa a todo el mapa da +5% de velocidad máxima: 100% → 105% → … → 200%. El último avión no es el fin, sino el inicio de la caza de récords.<br><br>🏆 DESPUÉS DE LA META<br><br>Récords, velocidad global, rutas por todo el mapa, pruebas de saber en niveles duros, varios transportes, ir rápido sin policía detrás, Odesa libre.<br><br>🧠 TRES NIVELES DE CIUDAD<br><br>🟢 Bajo: dirección + distancia + checkpoint visible — estudias la ciudad. 🟠 Medio: solo dirección exacta — debes saber dónde buscar. 🔴 Experto: solo captura — reconoce el lugar a vista.<br><br>🎯 META FINAL<br><br>El camino: correr 10 km/h → coches → motos → lanchas y yates → helicópteros → aviones → cuatro distritos → toda Odesa → velocidad 200% → récords propios. Y sobre todo: conoce la ciudad tan bien que ya no necesites navegar. La velocidad da ventaja, la ciudad da dirección, la prudencia guarda el transporte. ¡Suerte en las calles de Odesa!<br><br>Controles: W/S o flechas — gas/freno, A/D — dirección, C — cámara, M — zoom del minimapa, ESC — pausa/ajustes.',fbTitle:'Contacto',fbPh:'Describe un error o idea…',sendBtn:'Enviar',sentOk:'¡Gracias! Guardado.'},
+it:{gas:'gas',brake:'freno',steer:'sterzo',scoreIs:'Risultato:',easyName:'Bassa',hardName:'Alta',modeLabel:'Difficoltà',diffTitle:'Differenza',diffText:'Bassa: checkpoint su minimappa e raggio in cielo, distanza e indirizzo esatto con numero. Media: solo indirizzo esatto, senza distanza né raggio. Alta (esperto, solo screenshot del luogo) — prossimamente. Statistiche separate per livello.',helpBtn:'Aiuto',helpTitle:'Aiuto',helpText:'🚗 ODESA: GUIDA LIBERA<br><br>Benvenuto nella grande Odesa virtuale, dove l\'obiettivo non è solo andare più veloce, ma padroneggiare a poco a poco l\'intera città.<br><br>Esplora le strade, trova i checkpoint, sblocca nuovi veicoli e impara a orientarti senza aiuti. Più conosci la città, più andrai lontano.<br><br>🎯 OBIETTIVO PRINCIPALE<br><br>Il tuo personaggio inizia a piedi a 10 km/h. I checkpoint sono sparsi per la città: raccoglili per sbloccare veicoli sempre più veloci. 10 checkpoint → nuovo veicolo → nuova velocità max → nuove possibilità. La strada va dalla corsa all\'aereo. E quando tutti e quattro i quartieri saranno padroneggiati, si aprirà la fase successiva — la prova di tutta Odesa.<br><br>🗺️ QUATTRO QUARTIERI<br><br>La città è divisa in quattro quartieri. Prima scegli un quartiere di partenza — lì sono i tuoi checkpoint attuali. Ogni quartiere ha la sua progressione. I veicoli si sbloccano globalmente, ma la velocità sale localmente in ogni quartiere: per finire tutto servono tutti e quattro.<br><br>🚦 CHECKPOINT<br><br>I checkpoint sono messi per farti esplorare Odesa invece di ripetere un percorso noto. A ogni tappa supera il numero richiesto col veicolo attuale e si aprirà il livello dopo.<br><br>🟢 DIFFICOLTÀ BASSA<br><br>Modalità conoscenza: indirizzo esatto, distanza dal checkpoint e checkpoint ben visibile con bagliore visto da lontano.<br><br>🟠 DIFFICOLTÀ MEDIA<br><br>Molti meno aiuti: solo l\'indirizzo esatto nel quartiere. Niente distanza, niente bagliore lontano, niente screenshot. Orientati da solo — questa modalità ti costringe a memorizzare la città.<br><br>🔴 DIFFICOLTÀ ESPERTO<br><br>Prova per chi conosce già bene la città: niente indirizzo, niente distanza, niente freccia, niente bagliore. Solo uno screenshot del posto vicino al checkpoint — guardalo, indovina dov\'è e trovalo da solo.<br><br>🚶 DALLA CORSA ALL\'AEREO<br><br>10 km/h — corsa<br>20 km/h — pattini<br>30 km/h — monopattino elettrico<br>40 km/h — bici elettrica<br>50 km/h — motorino<br>60 km/h — auto lenta<br>70 km/h — auto veloce<br>80 km/h — barca lenta<br>90 km/h — auto<br>100 km/h — auto<br>110 km/h — elicottero lento<br>120 km/h — auto<br>130 km/h — auto<br>140 km/h — barca<br>150 km/h — auto<br>160 km/h — moto<br>170 km/h — auto<br>180 km/h — yacht<br>190 km/h — auto<br>200 km/h — auto<br>210 km/h — elicottero veloce<br>220 km/h — auto<br>230 km/h — auto<br>240 km/h — auto<br>250 km/h — nave<br>310 km/h — aereo leggero<br>410 km/h — aereo<br><br>🔓 NUOVO VEICOLO<br><br>Il veicolo nuovo premia la tappa: abbastanza checkpoint e vai più forte. Ma la velocità chiede prudenza, perché la ricerca controlla.<br><br>⭐ RICERCA<br><br>Scontri pericolosi e danni in città danno stelle di ricerca, max 10: auto ed edifici colpiti in velocità, semafori e alberi abbattuti. Fino a 30 km/h niente stelle — impara la città calmo ai livelli lenti.<br><br>🚔 INSEGUIMENTO<br><br>Più tappe superate, più volanti sulla mappa. Senza stelle ti lasciano, con le stelle parte l\'inseguimento: scappa o non farti prendere.<br><br>⚠️ SE LA POLIZIA TI PRENDE<br><br>Preso con ricerca attiva: meno un livello di veicolo (es. moto 160 km/h → auto 150 km/h). Il veicolo va conservato, non solo sbloccato.<br><br>🚦 RISPETTA LE REGOLE<br><br>Più il veicolo è veloce, più l\'errore costa: incidente → stelle → polizia → livello perso. A volte meglio rallentare su un tratto difficile.<br><br>🌆 PERCHÉ STUDIARE LA CITTÀ<br><br>I checkpoint apriranno strade, incroci e scorciatoie — quel sapere lo chiederanno le difficoltà media ed esperto.<br><br>🏁 DOMINIO DEI QUARTIERI<br><br>Quartieri al massimo: si apre tutta la mappa di Odesa, la prova diventa la città intera.<br><br>⚡ POTENZIAMENTO GLOBALE<br><br>Ogni giro completo di tutta la mappa dà +5% di velocità max: 100% → 105% → … → 200%. L\'ultimo aereo non è la fine, ma l\'inizio della caccia ai record.<br><br>🏆 DOPO IL TRAGUARDO<br><br>Record, velocità globale, percorsi su tutta la mappa, test di conoscenza ai livelli duri, veicoli vari, andare forte senza polizia dietro, Odesa libera.<br><br>🧠 TRE LIVELLI DI CITTÀ<br><br>🟢 Basso: indirizzo + distanza + checkpoint visibile — studi la città. 🟠 Medio: solo indirizzo esatto — devi sapere dove cercare. 🔴 Esperto: solo screenshot — riconosci il posto a vista.<br><br>🎯 OBIETTIVO FINALE<br><br>La strada: corsa 10 km/h → auto → moto → barche e yacht → elicotteri → aerei → quattro quartieri → tutta Odesa → velocità 200% → record propri. E soprattutto: conosci la città così bene da non servire più la navigazione. La velocità dà vantaggio, la città dà direzione, la prudenza conserva il veicolo. Buona fortuna per le strade di Odesa!<br><br>Comandi: W/S o frecce — gas/freno, A/D — sterzo, C — camera, M — zoom minimappa, ESC — pausa/impostazioni.',fbTitle:'Feedback',fbPh:'Descrivi un bug o idea…',sendBtn:'Invia',sentOk:'Grazie! Salvato.'},
+zh:{gas:'油门',brake:'刹车',steer:'方向',scoreIs:'成绩：',easyName:'低',hardName:'高',modeLabel:'难度',diffTitle:'难度区别',diffText:'低难度：小地图和天空光柱高亮显示检查点，并显示距离和带门牌号的准确地址。中难度：仅显示准确地址，无距离和光柱。高难度（专家，仅地点截图）——即将推出。每级统计独立。',helpBtn:'帮助',helpTitle:'帮助',helpText:'🚗 敖德萨：自由驾驶<br><br>欢迎来到庞大的虚拟敖德萨，这里的目标不仅是开得更快，而是逐步掌握整座城市。<br><br>探索街道、寻找检查点、解锁新载具，学会不用提示导航。你越了解城市，就走得越远。<br><br>🎯 主要目标<br><br>角色开局步行10公里/时。城市中布满检查点：收集它们以解锁越来越快的载具。10个检查点→新载具→新极速→新可能。从奔跑到飞机之路。当四个区全部征服后，将开启下一阶段——整个敖德萨的考验。<br><br>🗺️ 四个区<br><br>城市分为四个区。首先选择起始区——当前检查点就在那里。每区有各自进度。载具全局解锁，但速度在每区单独提升，所以全通关必须拿下四区。<br><br>🚦 检查点<br><br>检查点特意分散，逼你去探索敖德萨，而不是只走熟悉路线。每阶段用当前载具拿下指定数量，即可解锁下一级。<br><br>🟢 普通难度<br><br>熟悉模式：准确地址、到检查点的距离，以及远处可见的明亮检查点。<br><br>🟠 中等难度<br><br>提示少得多：仅限区内准确地址。无距离、无远处光柱、无截图。自己看路——这个模式逼你记住城市。<br><br>🔴 专家难度<br><br>给熟悉城市者的考验：无地址、无距离、无箭头、无光柱。只有检查点附近地点的截图——看看、猜猜在哪，然后自己找到。<br><br>🚶 从奔跑到飞机<br><br>10公里/时——奔跑<br>20公里/时——轮滑<br>30公里/时——电动滑板车<br>40公里/时——电单车<br>50公里/时——轻便摩托<br>60公里/时——慢速汽车<br>70公里/时——快速汽车<br>80公里/时——慢速小艇<br>90公里/时——汽车<br>100公里/时——汽车<br>110公里/时——慢速直升机<br>120公里/时——汽车<br>130公里/时——汽车<br>140公里/时——快艇<br>150公里/时——汽车<br>160公里/时——摩托<br>170公里/时——汽车<br>180公里/时——游艇<br>190公里/时——汽车<br>200公里/时——汽车<br>210公里/时——快速直升机<br>220公里/时——汽车<br>230公里/时——汽车<br>240公里/时——汽车<br>250公里/时——大船<br>310公里/时——轻型飞机<br>410公里/时——飞机<br><br>🔓 新载具<br><br>新载具是阶段奖励：攒够检查点就更快。但速度要求谨慎，因为通缉系统盯着。<br><br>⭐ 通缉系统<br><br>危险碰撞和城市破坏会带来通缉星，最多10颗：高速撞车撞楼、撞倒红绿灯和树木。30公里/时以下无星——在慢速等级安心熟悉城市。<br><br>🚔 警察追捕<br><br>阶段过得越多，地图上警车越多。无星不理你，有星就追捕：甩掉或别被抓。<br><br>⚠️ 被警察抓住<br><br>通缉中被抓到掉一级载具（如160摩托→150汽车）。载具不仅要解锁，更要保住。<br><br>🚦 遵守交规<br><br>载具越快，失误代价越高：事故→通缉→警察→掉级。难走路段有时减速更明智。<br><br>🌆 为何要熟悉城市<br><br>检查点会带你发现新街道、路口和近道——中、高难度考的正是这些。<br><br>🏁 征服四区<br><br>各区拉满即解锁整个敖德萨地图：考验升级为整座城市。<br><br>⚡ 全局提升<br><br>整图完整一圈+5%极速：100%→105%→…→200%。最后的飞机不是终点，而是纪录之战的起点。<br><br>🏆 通关之后<br><br>纪录、全局速度、整图路线、高难度城市知识考验、多种载具、无警追逐的狂飙、自由漫游敖德萨。<br><br>🧠 城市知识三级<br><br>🟢 普通：地址+距离+可见检查点——学习城市。🟠 中等：仅准确地址——你得知道去哪找。🔴 专家：仅截图——凭眼力认地方。<br><br>🎯 最终目标<br><br>路线：10公里跑→汽车→摩托→快艇游艇→直升机→飞机→四区→全敖德萨→200%速度→个人纪录。最重要的是：把城市摸得滚瓜烂熟，再也不需要导航。速度给优势，熟悉给方向，谨慎保住载具。祝在敖德萨街头好运！<br><br>操作：W/S或方向键——油门/刹车，A/D——转向，C——视角，M——小地图缩放，ESC——暂停/设置。',fbTitle:'反馈',fbPh:'描述错误或建议…',sendBtn:'发送',sentOk:'谢谢！已保存。'},
+ja:{gas:'アクセル',brake:'ブレーキ',steer:'ハンドル',scoreIs:'結果：',easyName:'低',hardName:'高',modeLabel:'難易度',diffTitle:'難易度の違い',diffText:'低：ミニマップと空のビームでチェックポイントを表示、距離と番地付きの正確な住所を表示。中：正確な住所のみ、距離もビームもなし。高（エキスパート、場所のスクリーンショットのみ）——近日公開。統計はレベルごとに個別。',helpBtn:'ヘルプ',helpTitle:'ヘルプ',helpText:'🚗 オデーサ：フリードライブ<br><br>広大なバーチャル・オデーサへようこそ。目的は速く走ることだけでなく、街全体を少しずつ制覇すること。<br><br>通りを探索し、チェックポイントを見つけ、新しい乗り物を解放し、ヒントなしで進めるようになろう。街を知るほど遠くへ行ける。<br><br>🎯 メイン目標<br><br>最初は時速10kmの徒歩。街中に多数のチェックポイント：集めてどんどん速い乗り物を解放しよう。10個→新車両→新最高速→新可能性。徒歩から飛行機への道。全4区を完全制覇すると次ステージ——オデーサ全体の試練が開く。<br><br>🗺️ 4つの区<br><br>街は4区に分かれる。まず開始区を選ぶ——今のチェックポイントはそこ。各区に独自の成長あり。車両解放は全体共通、速度育成は各区ローカル。完全制覇には4区が必要。<br><br>🚦 チェックポイント<br><br> checkpointsは見慣れた道ではなくオデーサ探索を強いる配置。今の乗り物で規定数を回れば次レベル解放。<br><br>🟢 低難易度<br><br>慣れモード：正確な住所、距離、遠くから見える明るいチェックポイント付き。<br><br>🟠 中難易度<br><br>ヒント激減：区内の正確な住所のみ。距離なし、遠方の光なし、スクショなし。自力で道を読め——街を覚えざるを得ないモード。<br><br>🔴 エキスパート<br><br>街を知り尽くした者への試練：住所・距離・矢印・光なし。あるのは近くのスクショのみ——見て場所を当て、自力で探せ。<br><br>🚶 徒歩から飛行機へ<br><br>10km/h——徒歩<br>20km/h——ローラー<br>30km/h——電動キックボード<br>40km/h——電動自転車<br>50km/h——スクーター<br>60km/h——遅い車<br>70km/h——速い車<br>80km/h——遅いボート<br>90km/h——車<br>100km/h——車<br>110km/h——遅いヘリ<br>120km/h——車<br>130km/h——車<br>140km/h——ボート<br>150km/h——車<br>160km/h——バイク<br>170km/h——車<br>180km/h——ヨット<br>190km/h——車<br>200km/h——車<br>210km/h——速いヘリ<br>220km/h——車<br>230km/h——車<br>240km/h——車<br>250km/h——船<br>310km/h——軽飛行機<br>410km/h——飛行機<br><br>🔓 新車両<br><br>新車両はステージの報酬：規定数で高速化。だが速度には注意——指名手配制度あり。<br><br>⭐ 指名手配<br><br>危険な衝突や街の破壊で星、最大10：高速での車・建物衝突、信号・街路樹破壊。時速30km以下は無星——低速で安心して街慣れ。<br><br>🚔 警察の追跡<br><br>進むほど街のパトカー増。星なしは放置、星ありで追跡開始：逃げ切るか捕まるな。<br><br>⚠️ 捕まったら<br><br>手配中に捕獲で車両1レベル降格（例：160km/hバイク→150km/h車）。解放だけでなく維持せよ。<br><br>🚦 交通ルールを守れ<br><br>速いほどミスの代償大：事故→星→警察→降格。難所は減速が賢明な場合も。<br><br>🌆 なぜ街を学ぶのか<br><br>チェックポイントが新通り・交差点・近道を開く——中・上級で問われる知識。<br><br>🏁 全区制覇<br><br>全区MAXで全マップ解放：試練は街全体へ。<br><br>⚡ グローバル強化<br><br>全マップ一周ごとに最高速+5%：100%→105%→…→200%。最後の飛行機は終わりでなく記録戦の始まり。<br><br>🏆 制覇後<br><br>記録、全体速度、全図ルート、高難度知識テスト、多彩な車両、警察なし爆走、自由探索。<br><br>🧠 街知識3級<br><br>🟢 低：住所+距離+可視ポイント——街学習。🟠 中：住所のみ——自力で探せ。🔴 上級：スクショのみ——目で場所を当てろ。<br><br>🎯 最終目標<br><br>道：徒歩10km→車→バイク→ボート・ヨット→ヘリ→飛行機→4区→全オデーサ→速度200%→自己記録。一番大事——ナビ不要なほど街を知れ。速度は武器、知識は方向、慎重さは車両を守る。オデーサの街に幸あれ！<br><br>操作：W/Sや矢印——アクセル/ブレーキ、A/D——ハンドル、C——カメラ、M——ミニマップズーム、ESC——ポーズ/設定。',fbTitle:'連絡',fbPh:'バグやアイデアを書く…',sendBtn:'送信',sentOk:'ありがとう！保存しました。'},
+ar:{gas:'وقود',brake:'فرامل',steer:'توجيه',scoreIs:'النتيجة:',easyName:'منخفضة',hardName:'عالية',modeLabel:'الصعوبة',diffTitle:'فرق الصعوبة',diffText:'منخفضة: تظهر نقطة التفتيش على الخريطة المصغرة وبشعاع سماوي، مع المسافة والعنوان الدقيق برقم المبنى. متوسطة: العنوان الدقيق فقط، بلا مسافة ولا شعاع. عالية (خبير، لقطة للمكان فقط) — قريبًا. إحصاءات منفصلة لكل مستوى.',helpBtn:'مساعدة',helpTitle:'مساعدة',helpText:'🚗 أوديسا: قيادة حرة<br><br>مرحبًا بك في أوديسا الافتراضية الكبيرة، حيث الهدف ليس السرعة فقط بل إتقان المدينة كلها تدريجيًا.<br><br>استكشف الشوارع، واعثر على نقاط التفتيش، وافتح مركبات جديدة وتعلّم التنقل بلا تلميحات. كلما عرفت المدينة أكثر وصلت أبعد.<br><br>🎯 الهدف الرئيسي<br><br>تبدأ شخصيتك مشيًا بسرعة 10 كم/س. نقاط تفتيش كثيرة في المدينة: اجمعها لتفتح مركبات أسرع فأسرع. 10 نقاط → مركبة جديدة → سرعة قصوى جديدة → إمكانيات جديدة. الطريق من الجري إلى الطائرة. وعند إتقان الأحياء الأربعة إتقانًا كاملًا تُفتح المرحلة التالية — اختبار أوديسا كلها.<br><br>🗺️ الأحياء الأربعة<br><br>المدينة مقسمة إلى أربعة أحياء. أولًا تختار حي البداية — نقاطك الحالية هناك. لكل حي تقدمه الخاص. فتح المركبات عام، لكن السرعة تُطوَّر محليًا في كل حي، لذا يلزم الأحياء الأربعة للإتمام.<br><br>🚦 نقاط التفتيش<br><br>النقاط موزعة لتجبرك على استكشاف أوديسا لا تكرار طريق مألوف. في كل مرحلة اجتز العدد المطلوب بالمركبة الحالية لتفتح المستوى التالي.<br><br>🟢 سهلة<br><br>وضع التعارف: عنوان دقيق، ومسافة النقطة، ونقطة واضحة بتوهج يُرى من بعيد.<br><br>🟠 متوسطة<br><br>تلميحات أقل بكثير: العنوان الدقيق داخل الحي فقط. بلا مسافة ولا توهج بعيد ولا صور. اهتدِ بنفسك — هذا الوضع يجبرك على حفظ المدينة.<br><br>🔴 خبير<br><br>اختبار لمن يعرف المدينة جيدًا: لا عنوان ولا مسافة ولا سهم ولا توهج. فقط صورة للمكان قرب النقطة — انظر وخمّن أين هو ثم جده بنفسك.<br><br>🚶 من الجري إلى الطائرة<br><br>10 كم/س — جري<br>20 كم/س — زلاجات<br>30 كم/س — سكوتر كهربائي<br>40 كم/س — دراجة كهربائية<br>50 كم/س — دراجة نارية صغيرة<br>60 كم/س — سيارة بطيئة<br>70 كم/س — سيارة سريعة<br>80 كم/س — قارب بطيء<br>90 كم/س — سيارة<br>100 كم/س — سيارة<br>110 كم/س — مروحية بطيئة<br>120 كم/س — سيارة<br>130 كم/س — سيارة<br>140 كم/س — قارب<br>150 كم/س — سيارة<br>160 كم/س — دراجة نارية<br>170 كم/س — سيارة<br>180 كم/س — يخت<br>190 كم/س — سيارة<br>200 كم/س — سيارة<br>210 كم/س — مروحية سريعة<br>220 كم/س — سيارة<br>230 كم/س — سيارة<br>240 كم/س — سيارة<br>250 كم/س — سفينة<br>310 كم/س — طائرة خفيفة<br>410 كم/س — طائرة<br><br>🔓 مركبة جديدة<br><br>المركبة الجديدة مكافأة المرحلة: اجمع العدد المطلوب وانطلق أسرع. لكن السرعة تتطلب الحذر، فالبحث يعمل.<br><br>⭐ البحث<br><br>الاصطدامات الخطيرة وأضرار المدينة تجلب نجوم البحث، بحد 10: صدم السيارات والمباني بسرعة، وإسقاط الإشارات والأشجار. حتى 30 كم/س لا نجوم — تعلّم المدينة بهدوء في المستويات البطيئة.<br><br>🚔 مطاردة الشرطة<br><br>كلما اجتزت مراحل زادت سيارات الشرطة في الخريطة. بلا نجوم يتركونك، ومع النجوم تبدأ المطاردة: اهرب أو لا تُمسك.<br><br>⚠️ إذا أمسكت بك الشرطة<br><br>الإمساك مع بحث نشط يُنقص مستوى مركبة (مثلًا دراجة 160 كم/س ← سيارة 150 كم/س). المركبة تُحفَظ لا تُفتح فقط.<br><br>🚦 احترم القواعد<br><br>كلما زادت سرعة المركبة غلا ثمن الخطأ: حادث → نجوم → شرطة → خسارة مستوى. أحيانًا الأعقل تخفيف السرعة في المقطع الصعب.<br><br>🌆 لماذا تدرس المدينة<br><br>النقاط ستفتح شوارع وتقاطعات وطرقًا مختصرة — هذا العلم ما تطلبه المتوسطة والخبير.<br><br>🏁 إتقان الأحياء<br><br>الأحياء للحد الأقصى: تُفتح خريطة أوديسا كلها — الاختبار صار المدينة بكاملها.<br><br>⚡ ترقية شاملة<br><br>كل لفة كاملة للخريطة +5% للسرعة القصوى: 100% ← 105% ← … ← 200%. آخر طائرة ليست النهاية بل بداية صراع الأرقام.<br><br>🏆 بعد الإتمام<br><br>أرقام، وسرعة شاملة، ومسارات بكامل الخريطة، واختبارات معرفة في المستويات الصعبة، ومركبات متنوعة، وقيادة سريعة بلا شرطة خلفك، وتجوال حر في أوديسا.<br><br>🧠 ثلاثة مستويات لمعرفة المدينة<br><br>🟢 منخفض: عنوان + مسافة + نقطة مرئية — تدرس المدينة. 🟠 متوسط: العنوان الدقيق فقط — يجب أن تعرف أين تبحث. 🔴 خبير: صورة فقط — اعرف المكان بالنظر.<br><br>🎯 الهدف النهائي<br><br>الطريق: جري 10 كم/س ← سيارات ← دراجات ← قوارب ويخوت ← مروحيات ← طائرات ← أربعة أحياء ← أوديسا كلها ← سرعة 200% ← أرقامك الخاصة. والأهم: اعرف المدينة جيدًا حتى لا تحتاج ملاحة. السرعة أفضلية، ومعرفة المدينة اتجاه، والحذر يحفظ المركبة. حظًا في شوارع أوديسا!<br><br>التحكم: W/S أو الأسهم — بنزين/فرامل، A/D — توجيه، C — كاميرا، M — تكبير الخريطة، ESC — إيقاف/إعدادات.',fbTitle:'تواصل',fbPh:'صف خطأ أو فكرة…',sendBtn:'إرسال',sentOk:'شكرا! تم الحفظ.'},
+hi:{gas:'गैस',brake:'ब्रेक',steer:'स्टीयरिंग',scoreIs:'परिणाम:',easyName:'कम',hardName:'उच्च',modeLabel:'कठिनाई',diffTitle:'अंतर',diffText:'निम्न: चेकपॉइंट मिनीमैप और आकाश-बीम में दिखता है, दूरी और मकान नंबर सहित सटीक पता। मध्यम: केवल सटीक पता, दूरी/बीम नहीं। उच्च (एक्सपर्ट, केवल स्थान का स्क्रीनशॉट) — जल्द। आँकड़े हर स्तर के अलग।',helpBtn:'सहायता',helpTitle:'सहायता',helpText:'🚗 ओडेसा: फ्री ड्राइविंग<br><br>बड़े वर्चुअल ओडेसा में स्वागत, जहाँ लक्ष्य सिर्फ तेज़ चलना नहीं बल्कि धीरे-धीरे पूरा शहर जीतना है।<br><br>गलियाँ घूमो, चेकपॉइंट खोजो, नए वाहन खोलो और बिना हिंट चलना सीखो। शहर जितना जानोगे उतना आगे जाओगे।<br><br>🎯 मुख्य लक्ष्य<br><br>शुरुआत में किरदार 10 किमी/घं पैदल चलता है। शहर में कई चेकपॉइंट हैं: इन्हें इकट्ठा करो और तेज़ वाहन खोलो। 10 चेकपॉइंट → नया वाहन → नई टॉप स्पीड → नए मौके। दौड़ से विमान तक का सफर। चारों जिले पूरी तरह जीतने पर अगला चरण — पूरे ओडेसा की परीक्षा।<br><br>🗺️ चार जिले<br><br>शहर चार जिलों में बँटा है। पहले शुरुआती जिला चुनो — मौजूदा चेकपॉइंट वहीं। हर जिले की अपनी प्रगति। वाहन глобली खुलते हैं, पर गति हर जिले में अलग बढ़ती है, इसलिए पूर्ण जीत के लिए चारों चाहिए।<br><br>🚦 चेकपॉइंट<br><br>चेकपॉइंट ऐसे बिछे हैं कि एक ही जानी राह नहीं, ओडेसा घूमना पड़े। हर चरण में मौजूदा वाहन से तय संख्या पूरी करो — अगला स्तर खुलेगा।<br><br>🟢 आसान<br><br>जान-पहचान मोड: सटीक पता, चेकपॉइंट की दूरी और दूर से दिखता चमकता चेकपॉइंट।<br><br>🟠 मध्यम<br><br>हिंट काफी कम: जिले के अंदर सिर्फ सटीक पता। दूरी नहीं, दूर की चमक नहीं, स्क्रीनशॉट नहीं। खुद रास्ता पढ़ो — यह मोड शहर रटवाता है।<br><br>🔴 एक्सपर्ट<br><br>शहर जानने वालों की परीक्षा: न पता, न दूरी, न तीर, न चमक। सिर्फ चेकपॉइंट के पास की जगह का स्क्रीनशॉट — देखो, पहचानो कहाँ है, खुद खोजो।<br><br>🚶 दौड़ से विमान तक<br><br>10 किमी/घं — दौड़<br>20 किमी/घं — स्केट्स<br>30 किमी/घं — ई-स्कूटर<br>40 किमी/घं — ई-बाइक<br>50 किमी/घं — मोपेड<br>60 किमी/घं — धीमी कार<br>70 किमी/घं — तेज़ कार<br>80 किमी/घं — धीमी नाव<br>90 किमी/घं — कार<br>100 किमी/घं — कार<br>110 किमी/घं — धीमा हेलीकॉप्टर<br>120 किमी/घं — कार<br>130 किमी/घं — कार<br>140 किमी/घं — नाव<br>150 किमी/घं — कार<br>160 किमी/घं — बाइक<br>170 किमी/घं — कार<br>180 किमी/घं — यॉट<br>190 किमी/घं — कार<br>200 किमी/घं — कार<br>210 किमी/घं — तेज़ हेलीकॉप्टर<br>220 किमी/घं — कार<br>230 किमी/घं — कार<br>240 किमी/घं — कार<br>250 किमी/घं — जहाज़<br>310 किमी/घं — हल्का विमान<br>410 किमी/घं — विमान<br><br>🔓 नया वाहन<br><br>नया वाहन चरण का इनाम: तय चेकपॉइंट इकट्ठा करो और तेज़ चलो। पर गति में सावधानी चाहिए, क्योंकि तलाश चालू है।<br><br>⭐ तलाश<br><br>खतरनाक टक्करें और शहरी नुकसान तलाश के सितारे लाते हैं, अधिकतम 10: रफ़्तार में कार-इमारत टक्कर, गिरे सिग्नल-पेड़। 30 किमी/घं तक कोई सितारा नहीं — धीमे स्तरों में आराम से शहर सीखो।<br><br>🚔 पुलिस पीछा<br><br>चरण जितने जीते, नक्शे में उतनी पुलिस गाड़ियाँ। सितारों बिना छोड़ देते हैं, सितारों साथ पीछा शुरू: बचो या पकड़े मत जाओ।<br><br>⚠️ पुलिस पकड़े तो<br><br>तलाश में पकड़े गए तो एक वाहन स्तर घटेगा (जैसे 160 बाइक → 150 कार)। वाहन खोलना ही नहीं, बचाना भी है।<br><br>🚦 नियम मानो<br><br>वाहन जितना तेज़, गलती उतनी महँगी: हादसा → सितारे → पुलिस → स्तर गया। मुश्किल कट पर कभी धीमे होना समझदारी।<br><br>🌆 शहर क्यों सीखो<br><br>चेकपॉइंट नई गलियाँ, चौराहे, शॉर्टकट खोलेंगे — यही ज्ञान मध्यम-एक्सपर्ट माँगेंगे।<br><br>🏁 जिलों पर फ़तह<br><br>सब जिले MAX: पूरा ओडेसा नक्शा खुला — परीक्षा अब पूरा शहर।<br><br>⚡ ग्लोबल बढ़त<br><br>पूरे नक्शे के हर चक्कर पर +5% टॉप स्पीड: 100% → 105% → … → 200%। आखिरी विमान अंत नहीं, रिकॉर्ड-जंग की शुरुआत।<br><br>🏆 जीत के बाद<br><br>रिकॉर्ड, ग्लोबल गति, पूरे नक्शे के रूट, कठिन स्तरों में ज्ञान-परीक्षा, तरह-तरह के वाहन, बिना पुलिस तेज़ ड्राइव, ओडेसा में खुला घूमना।<br><br>🧠 शहर-ज्ञान तीन स्तर<br><br>🟢 निम्न: पता + दूरी + दिखता चेकपॉइंट — शहर सीख रहे। 🟠 मध्यम: सिर्फ सटीक पता — खुद खोजना होगा। 🔴 एक्सपर्ट: सिर्फ स्क्रीनशॉट — नज़र से जगह पहचानो।<br><br>🎯 अंतिम लक्ष्य<br><br>सफर: 10 किमी दौड़ → कारें → बाइकें → नावें-यॉट → हेलीकॉप्टर → विमान → चार जिले → पूरा ओडेसा → 200% गति → अपने रिकॉर्ड। सबसे ज़रूरी — शहर इतना जानो कि नेविगेशन चाहिए ही नहीं। गति लाभ देती है, ज्ञान दिशा, सावधानी वाहन बचाती है। ओडेसा की गलियों में शुभकामनाएँ!<br><br>नियंत्रण: W/S या तीर — रेस/ब्रेक, A/D — स्टीयरिंग, C — कैमरा, M — मिनीमैप ज़ूम, ESC — पॉज़/सेटिंग।',fbTitle:'संपर्क',fbPh:'बग या विचार लिखें…',sendBtn:'भेजें',sentOk:'धन्यवाद! सहेजा गया।'}};
 for(const _lng in LX){ if(!LANG[_lng]) continue; const _src=LX[_lng]; for(const _kk in _src){ LANG[_lng][_kk]=_src[_kk]; } }
 try{ const LX2={uk:'C \u2014 \u043a\u0430\u043c\u0435\u0440\u0430',en:'C \u2014 camera',ru:'C \u2014 \u043a\u0430\u043c\u0435\u0440\u0430',fr:'C \u2014 cam\u00e9ra',de:'C \u2014 Kamera',es:'C \u2014 c\u00e1mara',it:'C \u2014 camera',zh:'C\u2014\u76f8\u673a',ja:'C\u2014\u30ab\u30e1\u30e9',ar:'C \u2014 \u0643\u0627\u0645\u064a\u0631\u0627',hi:'C \u2014 \u0915\u0948\u092e\u0930\u093e'}; for(const _l2 in LX2){ if(LANG[_l2]) LANG[_l2].camHint=LX2[_l2]; }
 try{ const LX3={uk:'Обери район або грай по всій Одесі.',en:'Pick a district or play across Odesa.',ru:'Выбери район или играй по всей Одессе.',fr:'Choisis un district ou joue dans tout Odessa.',de:'Wähle einen Bezirk oder spiele in ganz Odessa.',es:'Elige un distrito o juega en toda Odesa.',it:'Scegli un quartiere o gioca in tutta Odessa.',zh:'选择一个区域，或畅玩整个敖德萨。',ja:'地区を選ぶか、オデーサ全域で遊ぼう。',ar:'اختر منطقة أو العب في أوديسا كلها.',hi:'जिला चुनें या पूरे ओडेसा में खेलें।'}; for(const _l3 in LX3){ if(LANG[_l3]) LANG[_l3].distHint=LX3[_l3]; } }catch(e){} }catch(e){}
@@ -8859,6 +10667,14 @@ const CITYN={uk:'Одеса',ru:'Одесса',en:'Odesa',de:'Odessa',fr:'Odessa
 function t(k){ try{ const L=(SAVE&&SAVE.settings)?SAVE.settings.lang:'uk'; const d=LANG[L]||LANG.en; if(d[k]!==undefined) return d[k]; if(LANG.en[k]!==undefined) return LANG.en[k]; if(LANG.uk[k]!==undefined) return LANG.uk[k]; return k; }catch(e){ return k; } }
 function scoreWord(n){ n=Math.abs(Math.round(n))%100; const d=n%10; let L='uk'; try{ L=(SAVE&&SAVE.settings)?SAVE.settings.lang:'uk'; }catch(e){}
   if(L==='en'){ if(d===1&&n!==11) return 'point'; return 'points'; }
+  if(L==='fr') return 'points';
+  if(L==='de') return 'Punkte';
+  if(L==='es') return 'puntos';
+  if(L==='it') return 'punti';
+  if(L==='zh') return '分';
+  if(L==='ja') return 'ポイント';
+  if(L==='ar') return 'نقطة';
+  if(L==='hi') return 'अंक';
   if(L==='ru'){ if(n>10&&n<20) return 'очков'; if(d>1&&d<5) return 'очка'; if(d===1) return 'очко'; return 'очков'; }
   if(n>10&&n<20) return 'очок'; if(d>1&&d<5) return 'очки'; if(d===1) return 'очко'; return 'очок'; }
 let AC=null, engOsc=null, engGain=null, musGain=null, sfxGain=null, crashGain=null, sirenGain=null, sirenOsc=null, noiseBuf=null, musTimer=null, musStep=0, musHold=0;
@@ -9054,16 +10870,16 @@ function buildSettings(){
     const s=SAVE.settings;
     root.innerHTML=
     '<div style="width:min(490px,93vw);max-height:90vh;overflow-y:auto;background:rgba(8,12,20,0.82);backdrop-filter:blur(8px);border:1px solid rgba(255,211,77,.5);border-radius:18px;box-shadow:0 0 34px rgba(255,136,0,.4),inset 0 0 26px rgba(255,136,0,.08);color:#f2f2f2;font-family:Arial;padding:20px 22px;">'+
-    '<div style="font-size:22px;font-weight:bold;color:#ffd34d;text-shadow:0 0 14px #ff8800;margin-bottom:12px;text-align:center;">\u2699 '+t('settings')+'</div>'+'<style>#settings button{background:linear-gradient(180deg,#ffe9a8,#f5b942);border:1px solid #ff8800;border-radius:10px;color:#3a2400;font-weight:bold;padding:6px 10px;font-size:13px;cursor:pointer;box-shadow:0 0 12px rgba(255,136,0,.55),inset 0 1px 0 #fff8;letter-spacing:.5px;}#settings button:active{transform:translateY(1px);box-shadow:none;}#settings input[type=range]{accent-color:#ff8800;}#settings #btnResume{padding:12px 26px;font-size:17px;background:linear-gradient(180deg,#ffd0c8,#f06655);border-color:#d23c28;box-shadow:0 0 16px rgba(255,60,40,.6),inset 0 1px 0 #fff8;}</style>'+'<div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px 0;"><button id="btnResume">'+t('resume')+'</button><button id="btnExit">'+t('exit')+'</button><button id="btnExport">'+t('export')+'</button><button id="btnImport">'+t('import')+'</button><input id="fileImp" type="file" accept=".json" style="display:none"></div>'+
-    '<div style="margin:8px 0;">'+t('music')+' <span id="vMus">'+s.music+'</span><br><div style="display:flex;gap:8px;align-items:center;"><input id="setMus" type="range" min="0" max="100" value="'+s.music+'"'+(s.musicOn===false?' disabled':'')+' style="flex:1;min-width:0;'+(s.musicOn===false?'opacity:0.35;':'')+'"><input id="setMusOn" type="checkbox"'+(s.musicOn===false?'':' checked')+' style="width:20px;height:20px;accent-color:#ff8800;flex:none;"></div></div>'+
-    '<div style="margin:8px 0;">'+t('sfx')+' <span id="vSfx">'+s.sfx+'</span><br><div style="display:flex;gap:8px;align-items:center;"><input id="setSfx" type="range" min="0" max="100" value="'+s.sfx+'"'+(s.sfxOn===false?' disabled':'')+' style="flex:1;min-width:0;'+(s.sfxOn===false?'opacity:0.35;':'')+'"><input id="setSfxOn" type="checkbox"'+(s.sfxOn===false?'':' checked')+' style="width:20px;height:20px;accent-color:#ff8800;flex:none;"></div></div>'+
-    '<div style="margin:8px 0;">'+t('quality')+':<br><span id="qRow"></span></div>'+
-    '<div style="margin:10px 0;">'+t('camera')+': <button id="cam0">\uD83D\uDCF7 '+t('chase')+'</button> <button id="camMid">\uD83D\uDCF9 '+t('camMid')+'</button> <button id="cam1">\uD83D\uDC64 '+t('cockpit')+'</button></div>'+
-    '<div style="margin:10px 0;">'+t('modeLabel')+': <button id="hintEasy"></button> <button id="hintHard"></button> <button id="hintInfo">?</button></div>'+'<div style="margin:10px 0;">'+t('lang')+':<br><div id="langRow" style="margin-top:6px;"></div></div>'+
+    '<div style="font-size:22px;font-weight:bold;color:#ffd34d;text-shadow:0 0 14px #ff8800;margin-bottom:12px;text-align:center;">\u2699 '+t('settings')+'</div>'+'<style>#settings button{background:linear-gradient(180deg,#ffe9a8,#f5b942);border:1px solid #ff8800;border-radius:10px;color:#3a2400;font-weight:bold;padding:6px 10px;font-size:13px;cursor:pointer;box-shadow:0 0 12px rgba(255,136,0,.55),inset 0 1px 0 #fff8;letter-spacing:.5px;}#settings button:active{transform:translateY(1px);box-shadow:none;}#settings input[type=range]{accent-color:#ff8800;}#settings #btnResume{padding:12px 26px;font-size:17px;background:linear-gradient(180deg,#ffd0c8,#f06655);border-color:#d23c28;box-shadow:0 0 16px rgba(255,60,40,.6),inset 0 1px 0 #fff8;}#settings #btnResume,#settings #btnExit,#settings #btnExport,#settings #btnImport{flex:1 1 0;min-width:0;white-space:nowrap;font-size:12px;padding:6px 4px;letter-spacing:0;background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;border:2px solid #5a4f8f;box-shadow:none;}@keyframes resumePulse{0%,100%{box-shadow:0 0 8px rgba(57,255,106,.35);}50%{box-shadow:0 0 24px rgba(57,255,106,.85);}}#settings #btnResume{animation:resumePulse 2.2s ease-in-out infinite;}#qRow{display:flex;gap:6px;flex-wrap:nowrap;}#qRow>button,#settings #cam0,#settings #camMid,#settings #cam1{flex:1 1 0;min-width:0;white-space:nowrap;font-size:12px;padding:6px 4px;letter-spacing:0;}</style>'+'<div style="display:flex;gap:6px;flex-wrap:nowrap;margin:0 0 12px 0;align-items:stretch;"><button id="btnResume">'+t('resume')+'</button><button id="btnExit">'+t('exit')+'</button><button id="btnExport">'+t('export')+'</button><button id="btnImport">'+t('import')+'</button><input id="fileImp" type="file" accept=".json" style="display:none"></div>'+
+    '<div style="margin:8px 0;display:flex;gap:8px;align-items:center;"><span style="flex:0 0 auto;white-space:nowrap;">'+t('music')+' <span id="vMus">'+s.music+'</span></span><input id="setMus" type="range" min="0" max="100" value="'+s.music+'"'+(s.musicOn===false?' disabled':'')+' style="flex:0 0 60%;min-width:0;'+(s.musicOn===false?'opacity:0.35;':'')+'"><input id="setMusOn" type="checkbox"'+(s.musicOn===false?'':' checked')+' style="width:20px;height:20px;accent-color:#ff8800;flex:none;"></div>'+
+    '<div style="margin:8px 0;display:flex;gap:8px;align-items:center;"><span style="flex:0 0 auto;white-space:nowrap;">'+t('sfx')+' <span id="vSfx">'+s.sfx+'</span></span><input id="setSfx" type="range" min="0" max="100" value="'+s.sfx+'"'+(s.sfxOn===false?' disabled':'')+' style="flex:0 0 60%;min-width:0;'+(s.sfxOn===false?'opacity:0.35;':'')+'"><input id="setSfxOn" type="checkbox"'+(s.sfxOn===false?'':' checked')+' style="width:20px;height:20px;accent-color:#ff8800;flex:none;"></div>'+
+    '<div style="margin:8px 0;display:flex;gap:6px;align-items:center;flex-wrap:nowrap;"><span style="flex:0 0 auto;white-space:nowrap;">'+t('gfx')+':</span><span id="qRow" style="flex:1 1 0;min-width:0;display:flex;gap:6px;flex-wrap:nowrap;"></span></div>'+
+    '<div style="margin:10px 0;display:flex;gap:6px;flex-wrap:nowrap;align-items:stretch;"><span style="flex:0 0 auto;align-self:center;">'+t('camera')+':</span><button id="cam0">'+t('chase')+'</button><button id="camMid">'+t('camMid')+'</button><button id="cam1">'+t('cockpit')+'</button></div>'+
+    '<div style="margin:10px 0;display:flex;gap:6px;flex-wrap:nowrap;align-items:stretch;"><span style="flex:0 0 auto;align-self:center;">'+t('modeLabel')+':</span><button id="hintEasy" style="flex:1 1 0;min-width:0;"></button><button id="hintHard" style="flex:1 1 0;min-width:0;"></button><button id="hintHigh" style="flex:1 1 0;min-width:0;" disabled></button><button id="hintInfo">?</button></div>'+'<div style="margin:10px 0;">'+t('lang')+':<br><div id="langRow" style="margin-top:6px;"></div></div>'+
     '<div style="margin:10px 0;">'+t('bonus')+':<br><input id="bonusIn" placeholder="'+t('bonusPh')+'" style="width:60%;padding:6px;border-radius:8px;border:1px solid #555;background:#141a22;color:#fff;"> <button id="bonusGo">'+t('redeem')+'</button></div>'+
     '<div style="margin:10px 0;">'+t('garage')+': <span id="garageRow"></span></div>'+
     ''+
-    '<div style="margin:10px 0;font-size:18px;font-weight:bold;color:#ffd34d;">'+t('achT')+' ('+t(SAVE.settings.hint==='hard'?'hardName':'easyName')+')</div>'+
+    '<div style="margin:10px 0;font-size:18px;font-weight:bold;color:#ffd34d;">'+t('achT')+' ('+t(SAVE.settings.hint==='hard'?'medName':'easyName')+')</div>'+
     '<div id="achTable"></div>'+'<div style="text-align:center;margin:14px 0 4px;"><button id="btnHelp">'+t('helpBtn')+'</button></div>'+
     '</div>';
     document.body.appendChild(root);
@@ -9078,18 +10894,20 @@ function buildSettings(){
     for(let qi=0;qi<4;qi++){
         const qb=document.createElement('button');
         qb.textContent=qnames[qi];
-        qb.style.cssText='margin:0 4px 4px 0;padding:5px 9px;border-radius:8px;font-size:12px;cursor:pointer;border:2px solid '+(qm===qi?'#ffd34d':'#5a4f8f')+';background:'+(qm===qi?'linear-gradient(180deg,#ffe9a8,#f5b942)':'linear-gradient(180deg,#4a4f7a,#33365a)')+';color:'+(qm===qi?'#3a2400':'#f2f2f2')+';';
+        qb.style.cssText='margin:0;padding:6px 4px;border-radius:10px;font-size:12px;cursor:pointer;font-weight:bold;flex:1 1 0;min-width:0;white-space:nowrap;letter-spacing:0;border:2px solid '+(qm===qi?'#ffd34d':'#5a4f8f')+';background:'+(qm===qi?'linear-gradient(180deg,#ffe9a8,#f5b942)':'linear-gradient(180deg,#4a4f7a,#33365a)')+';color:'+(qm===qi?'#3a2400':'#f2f2f2')+';';
         qb.addEventListener('click',((v)=>()=>{ SAVE.settings.quality=v; QCAP=qcapFor(v); try{ renderer.setPixelRatio(Math.min(devicePixelRatio,QCAP)); }catch(err){} try{applyQualityDetail();}catch(err){} writeSave(); buildSettings(); })(qi));
         qr.appendChild(qb);
     }
     gi('cam0').addEventListener('click',()=>{ setCam(0); buildSettings(); });
     gi('camMid').addEventListener('click',()=>{ setCam(2); buildSettings(); });
     gi('cam1').addEventListener('click',()=>{ setCam(1); buildSettings(); });
+    try{ var _cbs=[['cam0',0],['camMid',2],['cam1',1]]; for(var _ci=0;_ci<_cbs.length;_ci++){ var _ce=gi(_cbs[_ci][0]); if(_ce){ var _on=(camMode===_cbs[_ci][1]); _ce.style.cssText='flex:1 1 0;min-width:0;white-space:nowrap;font-size:12px;padding:6px 4px;letter-spacing:0;border-radius:10px;cursor:pointer;font-weight:bold;border:2px solid '+(_on?'#ffd34d':'#5a4f8f')+';background:'+(_on?'linear-gradient(180deg,#ffe9a8,#f5b942)':'linear-gradient(180deg,#4a4f7a,#33365a)')+';color:'+(_on?'#3a2400':'#f2f2f2')+';'; } } }catch(e){}
     renderLangs();
     try{
         const _he=gi('hintEasy'), _hh=gi('hintHard');
-        if(_he){ _he.textContent=t('easyName'); _he.style.cssText='border:2px solid '+(SAVE.settings.hint==='hard'?'#5a4f8f':'#ffd34d'); _he.addEventListener('click',()=>{ setHintMode('easy',true); }); }
-        if(_hh){ _hh.textContent=t('hardName'); _hh.style.cssText='border:2px solid '+(SAVE.settings.hint==='hard'?'#ffd34d':'#5a4f8f'); _hh.addEventListener('click',()=>{ setHintMode('hard',true); }); }
+        if(_he){ _he.textContent=t('easyName'); _he.style.cssText='flex:1 1 0;min-width:0;white-space:nowrap;font-size:12px;padding:6px 4px;letter-spacing:0;border-radius:10px;cursor:pointer;font-weight:bold;border:2px solid '+(SAVE.settings.hint==='hard'?'#5a4f8f':'#ffd34d')+';background:'+(SAVE.settings.hint==='hard'?'linear-gradient(180deg,#4a4f7a,#33365a)':'linear-gradient(180deg,#ffe9a8,#f5b942)')+';color:'+(SAVE.settings.hint==='hard'?'#f2f2f2':'#3a2400')+';'; _he.addEventListener('click',()=>{ setHintMode('easy',true); }); }
+        if(_hh){ _hh.textContent=t('medName'); _hh.style.cssText='flex:1 1 0;min-width:0;white-space:nowrap;font-size:12px;padding:6px 4px;letter-spacing:0;border-radius:10px;cursor:pointer;font-weight:bold;border:2px solid '+(SAVE.settings.hint==='hard'?'#ffd34d':'#5a4f8f')+';background:'+(SAVE.settings.hint==='hard'?'linear-gradient(180deg,#ffe9a8,#f5b942)':'linear-gradient(180deg,#4a4f7a,#33365a)')+';color:'+(SAVE.settings.hint==='hard'?'#3a2400':'#f2f2f2')+';'; _hh.addEventListener('click',()=>{ setHintMode('hard',true); }); }
+        try{ var _hg=gi('hintHigh'); if(_hg){ _hg.textContent=t('hardName'); _hg.disabled=true; _hg.style.cssText='flex:1 1 0;min-width:0;white-space:nowrap;font-size:12px;padding:6px 4px;letter-spacing:0;border-radius:10px;border:2px solid #5a4f8f;background:linear-gradient(180deg,#4a4f7a,#33365a);color:#9a9ab0;opacity:0.45;cursor:not-allowed;'; } }catch(e){}
         const _hi=gi('hintInfo'); if(_hi) _hi.addEventListener('click',()=>{ showDiffInfo(); });
         const _hb=gi('btnHelp'); if(_hb) _hb.addEventListener('click',()=>{ showHelp(); });
     }catch(e){}
