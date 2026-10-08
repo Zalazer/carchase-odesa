@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport"
-      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>City Chase 3D — Одеса, вода и усиленная погоня (OSM + COP30)</title>
 
 <style>
@@ -81,6 +81,12 @@ canvas{ display:block; }
 @media(max-width:600px){
     #controls{ display:none; }
     #pause{ right:170px; }
+}
+@media(max-width:600px) and (orientation:portrait){/*v163*/
+    #hud{ top:82px; }
+    #minimap-wrap{ top:82px; }
+    #coords{ top:232px !important; }
+    #pause{ top:12px; right:12px; }
 }
 #distWrap{margin-top:6px}#distTitle{font-size:13px;color:#bbb}#distmap{width:min(262px,80vw);height:auto;background:#10151b;border:1px solid #444;border-radius:10px}#distmap .dist{cursor:pointer}#distmap .dist path{transition:fill-opacity .15s;filter:drop-shadow(0 0 5px rgba(255,212,60,.9));}#distmap .dist:hover path{fill-opacity:.55}#distmap .dist.sel path{fill-opacity:.7;stroke-width:3;filter:drop-shadow(0 0 9px rgba(255,212,60,1));}#distmap text{fill:#fff;font-size:15px;font-weight:bold;text-anchor:middle;pointer-events:none;text-shadow:0 1px 3px #000;paint-order:stroke;stroke:#0a0d12;stroke-width:5px;stroke-linejoin:round;}#distName{font-size:13px;color:#ffd34d;min-height:17px}</style>
 </head>
@@ -162,7 +168,7 @@ canvas{ display:block; }
 <div id="loadtxt">Завантаження&hellip;</div>
 <div id="distName">Район старту - Вся Одеса</div><button id="startBtn" disabled>Завантаження&hellip;</button>
 <div id="coordErr"></div>
-<div class="sp-help">W / &#8593; &mdash; газ &nbsp; S / &#8595; &mdash; гальма &nbsp; A D &mdash; кермо<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.</div><div id="copy">© Zalazer games · v152</div>
+<div class="sp-help">W / &#8593; &mdash; газ &nbsp; S / &#8595; &mdash; гальма &nbsp; A D &mdash; кермо<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.</div><div id="copy">© Zalazer games · v185</div>
 </div>
 <!--@SCRIPT:head/boot_ui.js|-->
 <!--@SCRIPT:src/game.js|-->
