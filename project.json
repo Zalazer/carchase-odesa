@@ -1,5 +1,5 @@
 {
-  "source": "index-odesa-full-185.html",
+  "source": "index-odesa-full-216.html",
   "files": [
     "head/three.r128.js",
     "head/boot_ui.js",
@@ -13,8 +13,20 @@
     "models": "data/models.js",
     "tram_routes": "data/tram_routes.js",
     "veh_img": "data/veh_img.js",
+    "veh_frame_sel": "data/veh_frame_sel.js",
+    "veh_img2": "data/veh_img2.js",
+    "veh_img3": "data/veh_img3.js",
+    "veh_fbtn": "data/veh_fbtn.js",
     "models_trains": "data/models_trains.js",
     "models_cars_heli": "data/models_cars_heli.js",
-    "girl_data": "data/girl_data.js"
+    "girl_data": "data/girl_data.js",
+    "ride_vespa": "data/ride_vespa.js",
+    "ride_bicycle": "data/ride_bicycle.js",
+    "tex_bicycle": "data/tex_bicycle.js",
+    "ride_ducky": "data/ride_ducky.js",
+    "ride_moto": "data/ride_moto.js",
+    "ride_fastboat": "data/ride_fastboat.js",
+    "ride_cessna": "data/ride_cessna.js",
+    "ride_boeing": "data/ride_boeing.js"
   }
 }
