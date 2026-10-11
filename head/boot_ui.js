@@ -58,7 +58,7 @@ function sel(g){
         const _T=(typeof window!=='undefined'&&window&&typeof window.__t==='function')?window.__t:function(k){ return k; };
         const _TR=(typeof window!=='undefined'&&window&&typeof window.__trName==='function')?window.__trName:function(s){ return s; };
         if(g){
-            g.classList.add('sel');
+            try{ if(g.parentNode) g.parentNode.appendChild(g); }catch(e){}/*v233*/ try{ var _svg234=g.ownerSVGElement||document.getElementById('distmap'); if(_svg234){ [].slice.call(_svg234.querySelectorAll('text')).forEach(function(_t){ try{_svg234.appendChild(_t);}catch(e){} }); } }catch(e){}/*v234*/ g.classList.add('sel');
             try{localStorage.setItem('cc_district',g.dataset.n);}catch(e){}window.__selDistrict=g.dataset.n;window.__startMode={type:'district',district:g.dataset.n,x:0,z:0,side:500};window.__coordDirty=false;
             try{ document.querySelectorAll('#spawnX,#spawnY,#spawnSide').forEach(function(el){ el.value=''; }); localStorage.removeItem('cc_spawn'); }catch(e){}
             try{ if(typeof window!=='undefined') window.__spawnXY=null; }catch(e){}
