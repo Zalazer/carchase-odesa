@@ -1,6 +1,7 @@
 {
-  "source": "index-odesa-full-216.html",
+  "source": "index-odesa-full-235.html",
   "files": [
+    "head/early_music.js",
     "head/three.r128.js",
     "head/boot_ui.js",
     "src/game.js"
@@ -14,8 +15,6 @@
     "tram_routes": "data/tram_routes.js",
     "veh_img": "data/veh_img.js",
     "veh_frame_sel": "data/veh_frame_sel.js",
-    "veh_img2": "data/veh_img2.js",
-    "veh_img3": "data/veh_img3.js",
     "veh_fbtn": "data/veh_fbtn.js",
     "models_trains": "data/models_trains.js",
     "models_cars_heli": "data/models_cars_heli.js",
