@@ -87,7 +87,7 @@ canvas{ display:block; }
 @media(max-width:600px) and (orientation:portrait){/*v163*/
     #hud{ top:82px; }
     #minimap-wrap{ top:82px; }
-    #coords{ top:232px !important; }
+    #coords{ top:232px !important; }#target{ top:256px; }#subtarget{ top:302px; }#surface{ top:348px !important; }/*v278 info below hud in portrait*/
     #pause{ top:12px; right:12px; }
 }
 #distWrap{margin-top:6px}#distTitle{font-size:13px;color:#bbb}#distmap{width:min(262px,80vw);height:auto;background:#10151b;border:1px solid #444;border-radius:10px}#distmap .dist{cursor:pointer}#distmap .dist path{transition:fill-opacity .15s;fill-opacity:.5;filter:drop-shadow(0 0 5px rgba(255,212,60,.9));}/*v196*/#distmap .dist:hover path{fill-opacity:.85;stroke-width:3;}/*v193*/#distmap .dist.sel path{fill-opacity:1;stroke-width:4;filter:drop-shadow(0 0 12px rgba(255,212,60,1)) saturate(1.5) brightness(1.25);}/*v199*//*v193*/#distmap text{fill:#fff;font-size:15px;font-weight:bold;text-anchor:middle;pointer-events:none;text-shadow:0 1px 3px #000;paint-order:stroke;stroke:#0a0d12;stroke-width:5px;stroke-linejoin:round;}#distName{font-size:13px;color:#ffd34d;min-height:17px}</style>
@@ -153,7 +153,7 @@ canvas{ display:block; }
 #loadtxt{font-size:13px;color:#bbb;min-height:18px}
 #startBtn{font-size:22px;font-weight:bold;padding:12px 54px;border-radius:10px;border:none;background:#39ff6a;color:#062b12;cursor:pointer}
 #startBtn:disabled{background:#555;color:#bbb;cursor:wait}
-.sp-help{font-size:13px;color:#bbb;line-height:1.7}
+.sp-help{font-size:13px;color:#bbb;line-height:1.7}@media(pointer:coarse) and (orientation:landscape){#splash .sp-help{display:none!important;}}/*v278 no kbd hints on touch landscape*/
 .sp-flag{width:min(420px,80vw);height:10px;background:linear-gradient(180deg,#2b5eff 50%,#ffd34d 50%);border-radius:5px}#pairPreview svg{width:300px;max-width:86vw;height:auto}#pairLabel{font-size:14px;color:#ffd34d;letter-spacing:1px;min-height:18px}#pairGrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;width:min(560px,86vw)}#pairGrid button{background:#1d232a;border:2px solid #444;border-radius:8px;padding:4px;cursor:pointer;color:#bbb;font-size:10px}#pairGrid button svg{width:100%;height:auto;display:block}#pairGrid button span{display:block;margin-top:2px}#pairGrid button.sel{border-color:#ffd34d;box-shadow:0 0 10px #ff8800;color:#ffe9a8}@media(max-width:560px){#pairGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 <style>.sp-row{display:flex;gap:14px;align-items:flex-start;justify-content:center;flex-wrap:wrap}.sp-cars{display:flex;flex-direction:column;gap:10px}.sp-cars svg{width:200px;max-width:38vw;height:auto}@media(max-width:560px){.sp-row{flex-direction:column;align-items:center}}#distmap{width:min(272px,80vw) !important}#copy{font-size:12px;color:#888;margin-top:6px}
@@ -175,7 +175,7 @@ canvas{ display:block; }
 <div id="loadtxt">Завантаження&hellip;</div>
 <div id="distName">Район старту - Вся Одеса</div><button id="startBtn" disabled>Завантаження&hellip;</button>
 <div id="coordErr"></div>
-<div class="sp-help">W / &#8593; &mdash; газ &nbsp; S / &#8595; &mdash; гальма &nbsp; A D &mdash; кермо &nbsp; M &mdash; мінікарта &nbsp; F &mdash; транспорт<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.</div><div id="copy">© Zalazer games · v266</div>
+<div class="sp-help">W / &#8593; &mdash; газ &nbsp; S / &#8595; &mdash; гальма &nbsp; A D &mdash; кермо &nbsp; M &mdash; мінікарта &nbsp; F &mdash; транспорт<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.</div><div id="copy">© Zalazer games · v292</div>
 </div>
 <!--@SCRIPT:head/boot_ui.js|-->
 <!--@SCRIPT:src/game.js|-->
