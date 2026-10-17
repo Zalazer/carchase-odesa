@@ -1,5 +1,5 @@
 {
-  "source": "index-odesa-full-292.html",
+  "source": "index-odesa-full-321.html",
   "files": [
     "head/early_music.js",
     "head/three.r128.js",
@@ -9,10 +9,12 @@
   "data": {
     "osm_data": "data/osm_data.js",
     "elev_data": "data/elev_data.js",
+    "bldg_shove299": "data/bldg_shove299.js",
     "yard_data": "data/yard_data.js",
     "rail_data": "data/rail_data.js",
     "models": "data/models.js",
     "tram_routes": "data/tram_routes.js",
+    "quiz_help": "data/quiz_help.js",
     "veh_img": "data/veh_img.js",
     "veh_frame_sel": "data/veh_frame_sel.js",
     "veh_fbtn": "data/veh_fbtn.js",
@@ -26,6 +28,16 @@
     "ride_moto": "data/ride_moto.js",
     "ride_fastboat": "data/ride_fastboat.js",
     "ride_cessna": "data/ride_cessna.js",
-    "ride_boeing": "data/ride_boeing.js"
+    "ride_boeing": "data/ride_boeing.js",
+    "pdd_uk": "data/pdd_uk.js",
+    "pdd_ru": "data/pdd_ru.js",
+    "pdd_en": "data/pdd_en.js",
+    "pdd_de": "data/pdd_de.js",
+    "pdd_fr": "data/pdd_fr.js",
+    "pdd_es": "data/pdd_es.js",
+    "pdd_it": "data/pdd_it.js",
+    "pdd_ja": "data/pdd_ja.js",
+    "pdd_ar": "data/pdd_ar.js",
+    "pdd_hi": "data/pdd_hi.js"
   }
 }

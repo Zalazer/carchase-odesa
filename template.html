@@ -81,13 +81,13 @@ canvas{ display:block; }
 @media(max-width:600px){
     #controls{ display:none; }
 @media(pointer:coarse){#controls{display:none!important;}}/*v189*/
-@media(orientation:landscape) and (max-height:500px){#controls{display:none!important;}}/*v190*/
+@media(orientation:landscape) and (max-height:500px){#controls{display:none!important;}}/*v190*/@media(orientation:landscape) and (max-width:900px){#controls,.control-hint{display:none!important;}}/*v294*/
     #pause{ right:170px; }
 }
 @media(max-width:600px) and (orientation:portrait){/*v163*/
     #hud{ top:82px; }
     #minimap-wrap{ top:82px; }
-    #coords{ top:232px !important; }#target{ top:256px; }#subtarget{ top:302px; }#surface{ top:348px !important; }/*v278 info below hud in portrait*/
+    #coords{ top:232px !important; }#target{ top:8px; }#subtarget{ top:52px; }#surface{ top:96px !important; }/*v303 pills above hud in portrait*/
     #pause{ top:12px; right:12px; }
 }
 #distWrap{margin-top:6px}#distTitle{font-size:13px;color:#bbb}#distmap{width:min(262px,80vw);height:auto;background:#10151b;border:1px solid #444;border-radius:10px}#distmap .dist{cursor:pointer}#distmap .dist path{transition:fill-opacity .15s;fill-opacity:.5;filter:drop-shadow(0 0 5px rgba(255,212,60,.9));}/*v196*/#distmap .dist:hover path{fill-opacity:.85;stroke-width:3;}/*v193*/#distmap .dist.sel path{fill-opacity:1;stroke-width:4;filter:drop-shadow(0 0 12px rgba(255,212,60,1)) saturate(1.5) brightness(1.25);}/*v199*//*v193*/#distmap text{fill:#fff;font-size:15px;font-weight:bold;text-anchor:middle;pointer-events:none;text-shadow:0 1px 3px #000;paint-order:stroke;stroke:#0a0d12;stroke-width:5px;stroke-linejoin:round;}#distName{font-size:13px;color:#ffd34d;min-height:17px}</style>
@@ -103,8 +103,8 @@ canvas{ display:block; }
     <div id="hud">
         <span id="L_speed">Швидкість</span>: <b id="speed">0</b> <span id="L_kmh">км/год</span><br>
         <span id="altRow" style="display:none"><span id="L_alt">ALT</span>: <b id="alt">0</b></span><br>
-        <span id="L_score">Очки</span>: <b id="score">0</b><br>
-        <span id="L_cp">Чекпоінт</span>: <b id="checkpoint">1 / 10</b><br>
+        <span id="L_score">Монети</span>: <b id="score">0</b><br>
+        <span id="L_cp">Чекпоінт</span>: <b id="checkpoint">0 / 10</b><br>
         <span id="L_lim">Limits</span>: <b id="limits"></b><br>
         <span id="L_police">Поліція</span>: <b id="police">-</b>
     </div>
@@ -136,7 +136,7 @@ canvas{ display:block; }
         <h2 id="message-title">Погоня завершена</h2>
         <div id="message-text"></div>
         <br>
-        <button id="restart">Почати заново</button>
+        <button id="quizTake" style="display:none;margin-left:8px;"></button><button id="restart">Почати заново</button>
     </div>
 
 </div>
@@ -175,7 +175,7 @@ canvas{ display:block; }
 <div id="loadtxt">Завантаження&hellip;</div>
 <div id="distName">Район старту - Вся Одеса</div><button id="startBtn" disabled>Завантаження&hellip;</button>
 <div id="coordErr"></div>
-<div class="sp-help">W / &#8593; &mdash; газ &nbsp; S / &#8595; &mdash; гальма &nbsp; A D &mdash; кермо &nbsp; M &mdash; мінікарта &nbsp; F &mdash; транспорт<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.</div><div id="copy">© Zalazer games · v292</div>
+<div class="sp-help">W / &#8593; &mdash; газ &nbsp; S / &#8595; &mdash; гальма &nbsp; A D &mdash; кермо &nbsp; M &mdash; мінікарта &nbsp; F &mdash; транспорт<br>Збирай чекпоїнти. Не лови зірок. Тікай від поліції.</div><div id="copy">© Zalazer games · v321</div>
 </div>
 <!--@SCRIPT:head/boot_ui.js|-->
 <!--@SCRIPT:src/game.js|-->
