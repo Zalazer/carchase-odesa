@@ -134,3 +134,5 @@ function sel(g){
     try{ if(nm&&typeof window!=='undefined'&&typeof window.__t==='function'&&typeof window.__trName==='function'){ nm.textContent=window.__t('distStart')+' - '+window.__trName(window.__t('allCity')); } }catch(e){}
 });
 ;
+
+//# sourceURL=head/boot_ui.js
