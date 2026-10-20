@@ -1,0 +1,17 @@
+Copyright (c) 2026 Zalazer Games. All rights reserved.
+
+This repository is published for review and for play. No licence is granted to copy,
+modify, redistribute, sublicense or use this code, its data or its assets in another
+product, commercial or not, without written permission from the copyright holder.
+
+Third-party components keep their own licences:
+
+- three.js r128 — MIT License, Copyright (c) 2010-2021 three.js authors
+  (the minified build is inlined in head/three.r128.js).
+- Map data derived from OpenStreetMap — © OpenStreetMap contributors, ODbL 1.0.
+- Building footprints and roof shapes derived from Overture Maps Foundation data,
+  published under ODbL 1.0 / CDLA-Permissive 2.0 as applicable.
+- Terrain derived from Copernicus GLO-30 DEM (© ESA / European Union, Copernicus
+  programme) and Mapzen Terrarium tiles.
+- Vehicle and character models from free model libraries, used under their own terms;
+  converted and embedded as geometry.
