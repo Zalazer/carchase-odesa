@@ -1,2 +1,2 @@
-try{window.__earlyMus=new Audio('music/Start-Pro-230-A-Street-light-male_96kbps.mp3');window.__earlyMus.loop=true;window.__earlyMus.volume=0;window.__earlyMus.preload='auto';var _ep232=function(){try{var a=window.__earlyMus;if(a&&a.paused){a.volume=0.7;var p=null;try{p=a.play();}catch(e){}if(p&&p.catch)p.catch(function(){});}}catch(e){}};try{_ep232();}catch(e){}try{document.addEventListener('pointerdown',_ep232);document.addEventListener('keydown',_ep232);}catch(e){}}catch(e){}
+/* Audio is not shipped with this build: no tracks, nothing to preload. */
 //# sourceURL=head/early_music.js
