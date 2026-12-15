@@ -51,6 +51,9 @@ node build.js --verify   # rebuild and compare against the recorded hash
 
 The build is byte-exact: assembling the sources reproduces the shipped file.
 
+Audio (music tracks and effects) is not part of this repository; the demo runs without
+sound and skips tracks that are not present.
+
 The world data is large (tens of megabytes of geometry), so it is committed at a few
 milestones — v32, v152 and v323 — instead of on every commit. The last commit holds the
 complete set; intermediate commits carry the data of the previous milestone.
@@ -66,5 +69,13 @@ The project kept growing after v323; the current build lives outside this reposi
 
 All rights reserved. The source is published so the work can be reviewed and played; it
 is not released under an open licence. See `LICENSE`.
+
+## Playable build
+
+`index.html` in the repository root is the demo build: the same game with the world cut
+down to the city centre, so it loads fast and runs on a phone. Open it in a browser, no
+server needed.
+
+The hackathon entry text lives in `docs/hackathon-entry.md`.
 
 Questions and bug reports: open an issue in this repository.

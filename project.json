@@ -6,9 +6,6 @@
     "head/boot_ui.js",
     "data/osm_data.js",
     "data/elev_data.js",
-    "data/bldg_shove299.js",
-    "data/bldg_shove323.js",
-    "data/yard_data.js",
     "data/rail_data.js",
     "data/models.js",
     "data/tram_routes.js",
@@ -37,9 +34,6 @@
   "data": {
     "osm_data": "data/osm_data.js",
     "elev_data": "data/elev_data.js",
-    "bldg_shove299": "data/bldg_shove299.js",
-    "bldg_shove323": "data/bldg_shove323.js",
-    "yard_data": "data/yard_data.js",
     "rail_data": "data/rail_data.js",
     "models": "data/models.js",
     "tram_routes": "data/tram_routes.js",
@@ -58,5 +52,6 @@
     "ride_cessna": "data/ride_cessna.js",
     "ride_boeing": "data/ride_boeing.js",
     "pdd_uk": "data/pdd_uk.js"
-  }
+  },
+  "sha256": "a0cd1921aad5d589e32c545dde1207e69346a62186e51f583ec75c219e1ce8e2"
 }
