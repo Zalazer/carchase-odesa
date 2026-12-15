@@ -65,6 +65,12 @@ playable city block to version 323. Commit dates are the timestamps of the shipp
 
 The project kept growing after v323; the current build lives outside this repository.
 
+## Authors
+
+- **Zalazer** — project owner; the game, its design and its world.
+- **Marina** — developer, working on the game from version 323 onward.
+- The version history in this repository, from v2 to v323, was reconstructed from the project's own archives.
+
 ## Rights
 
 All rights reserved. The source is published so the work can be reviewed and played; it
