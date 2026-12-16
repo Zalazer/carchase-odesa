@@ -63,7 +63,16 @@ complete set; intermediate commits carry the data of the previous milestone.
 The history covers 12 September to 20 October 2026: twenty milestones from the first
 playable city block to version 323. Commit dates are the timestamps of the shipped files.
 
-The project kept growing after v323; the current build lives outside this repository.
+The project kept growing after v323; the steps that follow are recorded below.
+
+## Later history
+
+The project continued after v323. The code moved on in small steps — seventeen verified
+transitions from v323 to c931, 1,020 localized code changes, about 2 MB of patches — while
+most of the growth was in the map. Those transitions are kept in `history/`: one folder per
+step with the code patch, plus the changelog, the table of steps and the script that
+applies a step. Full builds and the data deltas are published as a release, not in the
+repository.
 
 ## Authors
 

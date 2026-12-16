@@ -1,0 +1,54 @@
+# CarChase Odesa incremental code changes
+
+Generated from the verified segment-patch chain. Entries list version transitions and the count of localized code pairs. Data deltas are separate per-transition artifacts and are not included in this Git-facing changelog.
+
+## v323 → v331
+- 67 code segment pairs. SHA-256: `01f2c93ceec1e4559c5935df3ba6d6e19122bbb642110c7e4b699837d360bbd7` → `887d51912f51c5df339cb7b31b86cf7a79aa4bb2d6ed1b137c4909816f0f3f04`.
+
+## v331 → v332
+- 15 code segment pairs. SHA-256: `887d51912f51c5df339cb7b31b86cf7a79aa4bb2d6ed1b137c4909816f0f3f04` → `c6e64b9d5d213f1f6bee2510605d4399b594df0ddf2b9da6415798f1db61cb20`.
+
+## v332 → v341
+- 23 code segment pairs. SHA-256: `c6e64b9d5d213f1f6bee2510605d4399b594df0ddf2b9da6415798f1db61cb20` → `6ca4fcffd3d71b2088560f234413832d23b667f34bcd77e0610fefe295c729ca`.
+
+## v341 → v344
+- 35 code segment pairs. SHA-256: `6ca4fcffd3d71b2088560f234413832d23b667f34bcd77e0610fefe295c729ca` → `5cd5e917997e9b6aad0d7456352d3298a58f25db8904b6951ae7ea5cec7b8610`.
+
+## v344 → v347
+- 28 code segment pairs. SHA-256: `5cd5e917997e9b6aad0d7456352d3298a58f25db8904b6951ae7ea5cec7b8610` → `fc1a40fb4c193c023044e3e329da2ce8bbcb43563c8b92a1e3ffa919ec2e5968`.
+
+## v347 → v349
+- 21 code segment pairs. SHA-256: `fc1a40fb4c193c023044e3e329da2ce8bbcb43563c8b92a1e3ffa919ec2e5968` → `a4424f80d56cebbcf31b75a865eabbbce106f6d54c7c7117818191ec9188fd00`.
+
+## v349 → v368
+- 138 code segment pairs. SHA-256: `a4424f80d56cebbcf31b75a865eabbbce106f6d54c7c7117818191ec9188fd00` → `6bf78081b029a4fc791534bad66b445032ec9aeafe69869cc31a2ba8ea2c4508`.
+
+## v368 → v467
+- 286 code segment pairs. SHA-256: `6bf78081b029a4fc791534bad66b445032ec9aeafe69869cc31a2ba8ea2c4508` → `cb9b59a87d474d1edac21926764fde6a5627ab3e5019d4f1e3d7ef7ec6964a04`.
+
+## v467 → v469-2026-12-01-112054-index-591
+- 220 code segment pairs. SHA-256: `cb9b59a87d474d1edac21926764fde6a5627ab3e5019d4f1e3d7ef7ec6964a04` → `63b0aa61d42fd0451104d7bd3918339d36726065b3f6dbcc908ebc034be6cb36`.
+
+## v469-2026-12-01-112054-index-591 → v469-2026-12-01-112056-index-590
+- 57 code segment pairs. SHA-256: `63b0aa61d42fd0451104d7bd3918339d36726065b3f6dbcc908ebc034be6cb36` → `a556ca58f9cc23200e8d61a5240eea5d7b76abedf2a12abfa73e454090a0cfb1`.
+
+## v469-2026-12-01-112056-index-590 → v469-2026-12-03-index-kotsebu
+- 78 code segment pairs. SHA-256: `a556ca58f9cc23200e8d61a5240eea5d7b76abedf2a12abfa73e454090a0cfb1` → `3aeec741048164e4225886793c7ab4b08f8ef767ae40d0144a2ad9989a13edb0`.
+
+## v469-2026-12-03-index-kotsebu → v469-2026-12-09-index-bugri
+- 2 code segment pairs. SHA-256: `3aeec741048164e4225886793c7ab4b08f8ef767ae40d0144a2ad9989a13edb0` → `ad1120e5056cb3bfa8d5c5e572cc0c6f29f419c3121836268712cc717fb7b0e9`.
+
+## v469-2026-12-09-index-bugri → c629-2026-12-12
+- 3 code segment pairs. SHA-256: `ad1120e5056cb3bfa8d5c5e572cc0c6f29f419c3121836268712cc717fb7b0e9` → `ead8c54109bf2934c608507cec8fd87401448d1f2e11fb7ca7233f7945ad28d4`.
+
+## c629-2026-12-12 → c631-2026-12-12
+- 0 code segment pairs. SHA-256: `ead8c54109bf2934c608507cec8fd87401448d1f2e11fb7ca7233f7945ad28d4` → `24ed39e800369d0008eaa2760a1f1a1436fa6535d20c7b494d673f72527df833`.
+
+## c631-2026-12-12 → index-before-629-2026-12-13
+- 3 code segment pairs. SHA-256: `24ed39e800369d0008eaa2760a1f1a1436fa6535d20c7b494d673f72527df833` → `ad1120e5056cb3bfa8d5c5e572cc0c6f29f419c3121836268712cc717fb7b0e9`.
+
+## index-before-629-2026-12-13 → c882-2026-12-14
+- 4 code segment pairs. SHA-256: `ad1120e5056cb3bfa8d5c5e572cc0c6f29f419c3121836268712cc717fb7b0e9` → `603fedb303a946dfa9a3f0f582e6955c194c6307be0835e4dbac53f61a7f319e`.
+
+## c882-2026-12-14 → c931-2026-12-15
+- 40 code segment pairs. SHA-256: `603fedb303a946dfa9a3f0f582e6955c194c6307be0835e4dbac53f61a7f319e` → `20628a29ba0780354f2059b841057fd1006b24453f8e5e1ecfe148fb9426a147`.
