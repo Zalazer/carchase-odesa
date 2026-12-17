@@ -9456,13 +9456,15 @@ function makePlaqueTexture(street, number){
     const g=c.measureText(text);
     const inkW=Math.max(1,g.actualBoundingBoxLeft+g.actualBoundingBoxRight);
     const inkH=Math.max(1,g.actualBoundingBoxAscent+g.actualBoundingBoxDescent);
-    canvas.width=Math.ceil(inkW/0.84);  // about 8% of width on either side
-    canvas.height=Math.ceil(inkH/0.78); // number occupies 78% of panel height
+    const innerW=Math.ceil(inkW/0.84);  // about 8% of width on either side
+    const innerH=Math.ceil(inkH/0.78); // number occupies 78% of panel height
+    const rim=Math.max(4,Math.round(innerH*0.075)); // blue edging outside the white frame
+    canvas.width=innerW+2*rim; canvas.height=innerH+2*rim;
     const w=canvas.width,h=canvas.height;
     c.fillStyle='#1c3f6e'; c.fillRect(0,0,w,h);
-    c.strokeStyle='#f4f4f4'; c.lineWidth=2; c.strokeRect(2,2,w-4,h-4);
+    c.strokeStyle='#f4f4f4'; c.lineWidth=2; c.strokeRect(rim+1,rim+1,innerW-2,innerH-2);
     c.fillStyle='#ffffff'; c.font=font;
-    c.fillText(text,(w-inkW)/2+g.actualBoundingBoxLeft,(h-inkH)/2+g.actualBoundingBoxAscent);
+    c.fillText(text,rim+(innerW-inkW)/2+g.actualBoundingBoxLeft,rim+(innerH-inkH)/2+g.actualBoundingBoxAscent);
     const texture=new THREE.CanvasTexture(canvas);
     texture.plaqueWidthQA=addressPlaqueHQA*w/h;
     plaqueTextureCache.set(key,texture);
@@ -12243,6 +12245,8 @@ function addPedEdgeFadeClipped(merger, street, elevate, x0,x1,z0,z1){
                         let ycy=(elevate?elevate(cax,caz):getRoadY(cax,caz))+0.005;
                         let ydy=(elevate?elevate(cbx,cbz):getRoadY(cbx,cbz))+0.005;
                         { const _d1=deckSnapY(pax,paz,cur.p.tx,cur.p.tz); if(_d1!==null) yay=_d1+0.01; const _d2=deckSnapY(pbx,pbz,cur.p.tx,cur.p.tz); if(_d2!==null) yby=_d2+0.01; const _d3=deckSnapY(cax,caz,cur.p.tx,cur.p.tz); if(_d3!==null) ycy=_d3+0.01; const _d4=deckSnapY(cbx,cbz,cur.p.tx,cur.p.tz); if(_d4!==null) ydy=_d4+0.01; }
+                        /*Trim by the priority pavement: a decorative strip belongs to the pedestrian body, not to the main asphalt under it.*/
+                        if(insideAnyRoad((pax+pbx+cax+cbx)/4,(paz+pbz+caz+cbz)/4,street)) continue;
                         const vv510=[pax,yay,paz,pbx,yby,pbz,cax,ycy,caz,cbx,ydy,cbz],ii510=side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2];
                         /*v510: грунтовая кромка повторяет треугольники земли, мостовые примыкания сохраняют высоту*/
                         const plain510=[0,1,2,3].every(j=>deckSnapY(vv510[j*3],vv510[j*3+2],cur.p.tx,cur.p.tz)===null&&deckApproachY(vv510[j*3],vv510[j*3+2],cur.p.tx,cur.p.tz)===null);
@@ -12508,7 +12512,7 @@ function* loadChunkRoadsGen(cx,cz){
         else if((street.cls==='main'||street.cls==='service') && !street.bridge) addSidewalkRibbonsClipped(mergerSidewalk, street, elevateFn, x0,x1,z0,z1);
         // Тротуары моста: то же полотно, светло-серые полосы 1.2м по бокам.
         if(!route582&&street.bridge && (street.cls==='main'||street.cls==='service')) addSidewalkRibbonsClipped(mergerSidewalk, effStreet, elevateFn, x0,x1,z0,z1, 1.2);
-        if(street.cls==='ped' && !street.bridge) addPedEdgeFadeClipped(mergerPedEdge, street, elevateFn, x0,x1,z0,z1);
+        if(street.cls==='ped' && !street.bridge) addPedEdgeFadeClipped(mergerPedEdge, effStreet, elevateFn, x0,x1,z0,z1);
         if(street.cls==='ped' && !street.bridge && street.name) addSidewalkRibbonsClipped(mergerSidewalk, street, elevateFn, x0,x1,z0,z1);/*p812: бордюр на именованных пешеходных улицах*/
         if(street.cls==='main') addMarkingsClipped(mergerMark, effStreet, x0,x1,z0,z1, elevateFn);
     }catch(e){ try{ window.__chunkErr=window.__chunkErr||{}; const ks=Object.keys(window.__chunkErr); if(ks.length<40) window.__chunkErr[(cx+','+cz)+':street:'+street._idx]=String((e&&e.message)||e); }catch(_){console.error('[LAYER-ERR]','roads',_.message);} } }
