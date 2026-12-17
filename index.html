@@ -9952,7 +9952,7 @@ if(_nr591) continue; _pl591.push([wx,wz]);
               ступени от тротуара до порога. Раньше ветка требовала FAC_D0386 и молча не выполнялась вовсе.*/
               { _f591('doors');
                 const Hd=Math.min(2.7,fh*0.88), Wd=Math.min(2.4,pitch591*0.86);
-                const hx=dx*Wd/2, hz=dz*Wd/2;
+                const hx=Wd/2, hz=Wd/2;/*fix1003: quad() сам умножает на dx/dz, двойное умножение перекашивало дверь так же, как окна*/
                 let gy=baseY; try{ if(typeof getTerrainY==='function'){ const _gd=getTerrainY(wx+nx*0.6,wz+nz*0.6); if(isFinite(_gd)&&_gd<baseY&&baseY-_gd<8) gy=_gd; } }catch(e){}
                 const thY=Math.min(baseY+0.02, gy+0.57);/*v245: порог на верхней кромке цоколя 0.57 м по фото; основание дома B048203 стоит на 2.86 м выше мостовой, поэтому max(baseY) дал бы лестницу 2.86 м — отвергнуто*//*v332: порог на цоколе, рельеф с отступом 0.6 м — ступени считаются от мостовой*/
                 const quad=function(hw,y0,y1,off,col,uv){ const o2x=nx*off, o2z=nz*off;
@@ -9983,7 +9983,7 @@ if(_nr591) continue; _pl591.push([wx,wz]);
             let fac386=false; if(typeof facSlotUV386==='function'&&typeof FAC_N386!=='undefined'){ try{/*P678: счётчики окон по атласу и без него*/try{ if(typeof FAC_ATLAS386!=='undefined'&&FAC_ATLAS386&&FAC_ATLAS386.image&&FAC_ATLAS386.image.width){ globalThis.__facTex386=(globalThis.__facTex386||0)+1; } else { globalThis.__facNoTex386=(globalThis.__facNoTex386||0)+1; } }catch(e){} const pk386=facPick386(String(bData.id||''),bk386,f,nF); const kk=pk386.k; const au=FAC_ASP386[kk]; const Hq=winH;/*v323: одна высота для всех окон*/ const Wq=Wq591;/*v323: одна ширина по шагу осей*/ const uv=facSlotUV386(kk); const hx=dx*Wq/2, hz=dz*Wq/2, ox=nx*0.06, oz=nz*0.06; /*v324: окно трёхслойное — тёмная линия откоса, белый наличник полосой 9 см, стекло.
    Настоящее утопление на 0.15-0.20 м требует дыры в стене (стена — один четырёхугольник), поэтому глубина показана рельефом.*/
 { const hh=Hq/2, gx=wx, gz=wz;
-  const pA=[gx-dx*hx,gz-dz*hz], pB=[gx+dx*hx,gz+dz*hz];
+  const pA=[gx-hx,gz-hz], pB=[gx+hx,gz+hz];/*fix1003: hx уже содержит направление вдоль стены (hx=dx*Wq/2); повторное умножение на dx давало поворот окна до 39° и сужение в обратную сторону*/
   const rect=function(ex,ey,off,col){ const ox2=nx*off, oz2=nz*off;
     merger.add([pA[0]-dx*ex+ox2,yc-hh-ey+0,pA[1]-dz*ex+oz2, pB[0]+dx*ex+ox2,yc-hh-ey+0,pB[1]+dz*ex+oz2,
                 pA[0]-dx*ex+ox2,yc+hh+ey,pA[1]-dz*ex+oz2, pB[0]+dx*ex+ox2,yc+hh+ey,pB[1]+dz*ex+oz2],[0,1,2,1,3,2],col); };
@@ -10000,10 +10000,10 @@ if(_nr591) continue; _pl591.push([wx,wz]);
     const seg=function(xa,xb,y0,y1,off2){ const _o=(off2===undefined?ow:off2); const o2x=nx*_o, o2z=nz*_o;
       merger.add([gx+dx*xa+o2x,y0,gz+dz*xa+o2z, gx+dx*xb+o2x,y0,gz+dz*xb+o2z,
                   gx+dx*xa+o2x,y1,gz+dz*xa+o2z, gx+dx*xb+o2x,y1,gz+dz*xb+o2z],[0,1,2,1,3,2],fc2); };
-    seg(-vHalf, vHalf, vY0, vY1);
+    /*fix1003b: геометрический переплёт убран — рисунок окна уже содержит створку и горбылёк, поверх текстуры он читался чужой полосой*/
     /*v246: горбылёк одним отрезком по всей ширине стекла, впереди створки (0.048 против 0.034) —
       двумя кусками правая половина не читалась ни на одном кадре, причина не названа, поэтому форма проще*/
-    seg(-tHalf, tHalf, tY0, tY1, 0.048);
+    /*fix1003b*/
     globalThis.__transN591=(globalThis.__transN591||0)+1;
     _f591('mullion');
     /*v334 гейт: первые 10 окон сцены проверяются на зазор 0.02 м внутри стекла*/
