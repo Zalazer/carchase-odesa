@@ -452,10 +452,10 @@ canvas{ display:block; }
 #loadtxt{font-size:13px;color:#bbb;min-height:18px}
 #startBtn{font-size:22px;font-weight:bold;padding:12px 54px;border-radius:10px;border:none;background:#39ff6a;color:#062b12;cursor:pointer}
 #startBtn:disabled{background:#555;color:#bbb;cursor:wait}
-.sp-help{font-size:13px;color:#bbb;line-height:1.7;padding-bottom:34px}#copy{font-size:11px;color:#c2c2c2;position:fixed;left:0;right:0;bottom:0;text-align:center;z-index:1001;pointer-events:none;background:rgba(0,0,0,.72);padding:5px 6px 6px;line-height:1.35;text-shadow:0 1px 2px #000}@media(pointer:coarse){#splash .sp-help{display:none!important;}}/*p844: подсказки клавиатуры прячутся на любом сенсорном экране, не только в альбомной ориентации*//*v278 no kbd hints on touch landscape*/
+.sp-help{font-size:13px;color:#bbb;line-height:1.7;padding-bottom:34px}#copy{font-size:11px;color:#c2c2c2;position:static;text-align:center;pointer-events:auto;background:none;padding:12px 6px 8px;line-height:1.35;margin-top:auto;text-shadow:0 1px 2px #000}@media(pointer:coarse){#splash .sp-help{display:none!important;}}/*p844: подсказки клавиатуры прячутся на любом сенсорном экране, не только в альбомной ориентации*//*v278 no kbd hints on touch landscape*/
 .sp-flag{width:min(420px,80vw);height:10px;background:linear-gradient(180deg,#2b5eff 50%,#ffd34d 50%);border-radius:5px}#pairPreview svg{width:300px;max-width:86vw;height:auto}#pairLabel{font-size:14px;color:#ffd34d;letter-spacing:1px;min-height:18px}#pairGrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;width:min(560px,86vw)}#pairGrid button{background:#1d232a;border:2px solid #444;border-radius:8px;padding:4px;cursor:pointer;color:#bbb;font-size:10px}#pairGrid button svg{width:100%;height:auto;display:block}#pairGrid button span{display:block;margin-top:2px}#pairGrid button.sel{border-color:#ffd34d;box-shadow:0 0 10px #ff8800;color:#ffe9a8}@media(max-width:560px){#pairGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
-<style>.sp-row{display:flex;gap:14px;align-items:flex-start;justify-content:center;flex-wrap:wrap}.sp-cars{display:flex;flex-direction:column;gap:10px}.sp-cars svg{width:200px;max-width:38vw;height:auto}@media(max-width:560px){.sp-row{flex-direction:column;align-items:center}}#distmap{width:min(272px,80vw) !important}#copy{font-size:12px;color:#888;margin-top:6px}
+<style>.sp-row{display:flex;gap:14px;align-items:flex-start;justify-content:center;flex-wrap:wrap}.sp-cars{display:flex;flex-direction:column;gap:10px}.sp-cars svg{width:200px;max-width:38vw;height:auto}@media(max-width:560px){.sp-row{flex-direction:column;align-items:center}}#distmap{width:min(272px,80vw) !important}#copy{font-size:12px;color:#888;margin-top:auto}
 #coordErr{font-size:14px;font-weight:bold;min-height:20px;color:#ff5b5b;text-shadow:0 0 8px #ff2222}
 #splashLangs{display:grid !important;grid-template-columns:repeat(6,auto);justify-content:center;}
 @keyframes copR{0%,100%{opacity:1}50%{opacity:.12}}
@@ -464,7 +464,7 @@ canvas{ display:block; }
 .lp-red{animation:copR 1s infinite}.lp-blue{animation:copB 1s infinite}.hl-y{animation:hlGlow 1.6s infinite}
 @media(max-width:560px){
 #splashLangs{grid-template-columns:repeat(6,max-content) !important;max-width:100%;column-gap:4px;}
-.sp-cars{flex-direction:row-reverse !important;align-items:center;}
+#splashLangs>button{padding:2px 3px !important;font-size:9.5px !important;gap:2px !important;min-height:22px !important;flex-wrap:nowrap !important}#splashLangs>button span{white-space:nowrap !important;overflow:hidden !important}#splashLangs>button canvas{width:18px !important;height:12px !important}.sp-cars{flex-direction:row-reverse !important;align-items:center;}
 .sp-cars svg{width:132px !important;max-width:42vw !important;}
 }
 </style><div class="sp-title">CarChase Odesa</div>
@@ -2749,7 +2749,7 @@ window.__flagDraw=function(c,code){
     else { R(0,0,30,20,'#666'); }
 };
 window.__flagCv=function(c){ var cv=document.createElement('canvas'); cv.width=30; cv.height=20; window.__flagDraw(cv.getContext('2d'),c); cv.style.cssText='width:24px;height:16px;border-radius:2px;display:block;'; return cv; };
-window.__earlyLangs=function(){ try{ if(document.getElementById('earlyLangs')||document.getElementById('splashLangs')) return; var sub=document.querySelector('.sp-sub'); if(!sub||!sub.parentNode) return; var d=document.createElement('div'); d.id='earlyLangs'; d.style.cssText='display:grid;grid-template-columns:repeat(6,max-content);gap:4px;justify-content:center;margin:2px 0;max-width:92vw;'; var cur=LG();
+window.__earlyLangs=function(){ try{ if(document.getElementById('earlyLangs')||document.getElementById('splashLangs')) return; var sub=document.querySelector('.sp-sub'); if(!sub||!sub.parentNode) return; var d=document.createElement('div'); d.id='earlyLangs'; d.style.cssText='display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;justify-content:center;margin:2px 0;width:100%;max-width:560px;'; var cur=LG();
   [['uk','УКР'],['en','EN'],['ru','РУ'],['fr','FR'],['de','DE'],['es','ES'],['it','IT'],['zh','中文'],['ja','日本'],['ar','عربي'],['hi','हिं']].forEach(function(pr){ var b=document.createElement('button'); b.appendChild(window.__flagCv(pr[0])); var sp0=document.createElement('span'); sp0.textContent=pr[1]; b.appendChild(sp0); b.style.cssText='display:inline-flex;align-items:center;gap:4px;margin:0 0 4px 0;padding:3px 8px;border-radius:8px;font-size:11px;cursor:pointer;min-height:24px;border:2px solid '+(cur===pr[0]?'#ffd24a':'#456')+';background:#1d2a3a;color:#fff;'; b.addEventListener('click',function(){ try{ var s=JSON.parse(localStorage.getItem('carChaseSaveV1')||'null')||{settings:{},stats:{},inv:{}}; s.settings=s.settings||{}; s.settings.lang=pr[0]; localStorage.setItem('carChaseSaveV1',JSON.stringify(s)); }catch(e){} window.__splashT(); var bs=d.querySelectorAll('button'); for(var i=0;i<bs.length;i++) bs[i].style.borderColor='#456'; b.style.borderColor='#ffd24a'; }); d.appendChild(b); }); sub.parentNode.insertBefore(d,sub.nextSibling); }catch(e){} };
 var go=function(){ setTimeout(window.__earlyLangs,0); setTimeout(window.__splashT,0); setTimeout(window.__splashT,400); }; if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',go); else go(); })(); }catch(e){ console.error('[T05] splash i18n',e); }
 await window.__gate;
@@ -16718,7 +16718,7 @@ function renderSplashLangs(){
     for(const pr of langs){
         const code=pr[0], label=pr[1];
         const b=document.createElement('button');
-        b.style.cssText='margin:0 0 4px 0;padding:3px 5px;border-radius:8px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;min-height:24px;border:2px solid '+(SAVE.settings.lang===code?'#ffd34d':'#5a4f8f')+';background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;';
+        b.style.cssText='margin:0;padding:3px 5px;border-radius:8px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;min-height:24px;min-width:0;overflow:hidden;border:2px solid '+(SAVE.settings.lang===code?'#ffd34d':'#5a4f8f')+';background:linear-gradient(180deg,#4a4f7a,#33365a);color:#f2f2f2;';
         try{
             /*A2 splash flags: canvas copy, no toDataURL GPU readback*/
             const im=document.createElement('canvas'); im.width=30; im.height=20; im.getContext('2d').drawImage(flagTex(code).image,0,0);
