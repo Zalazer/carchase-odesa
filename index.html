@@ -6807,9 +6807,10 @@ function buildSlotBuilding(merger, plaques, bi){
         if(!ss.sourceWay591)drawGradientDriveway(merger, ss.x1,ss.z1, -dx,-dz, px,pz,ss.w/2, yF, 9); // v80: не шире арки
         if(!ss.dead&&!ss.sourceWay591) drawGradientDriveway(merger, ss.x2,ss.z2, dx,dz, px,pz,ss.w/2, yF, 9); // v80: не шире арки
     }
-    addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY);
+    const plaqueEdges=bData.addr?outer.map(()=>({street:false,cuts:[]})):null;
+    addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY, plaqueEdges);
     if(bData.addr){
-        const plaque=createAddressPlaque(bData,baseY,outer,a);
+        const plaque=createAddressPlaque(bData,baseY,outer,a,plaqueEdges);
         if(plaque) plaques.push(plaque);
     }
     return true;
@@ -6919,9 +6920,10 @@ function buildArchBuilding(merger,plaques,bi){ _f591('arch');
     // Крыша: единый кап с отверстием под внутренний двор (Shape с дыркой —
     // без швов и зубцов фан-триангуляции).
     addRoofCapHole(merger, outer, _inners, yTop, col);
-    addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY);
+    const plaqueEdges=bData.addr?outer.map(()=>({street:false,cuts:[]})):null;
+    addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY, plaqueEdges);
     if(bData.addr){
-        const plaque=createAddressPlaque(bData,baseY,outer,a);
+        const plaque=createAddressPlaque(bData,baseY,outer,a,plaqueEdges);
         if(plaque) plaques.push(plaque);
     }
     return true;
@@ -9346,24 +9348,22 @@ function makePlaqueTexture(street, number){
     const key = (street||'')+'|'+number;
     let tex = plaqueTextureCache.get(key);
     if(tex) return tex;
-    const canvas = document.createElement('canvas');
-    canvas.width=220; canvas.height=110;
-    const c = canvas.getContext('2d');
-    c.fillStyle = '#1c3f6e'; c.fillRect(0,0,220,110);
-    c.strokeStyle = '#f4f4f4'; c.lineWidth=5; c.strokeRect(4,4,212,102);
-    c.fillStyle = '#ffffff';
-    if(street){
-        let s = street;
-        if(s.length>24) s = s.slice(0,23)+'…';
-        c.font = '17px Arial';
-        c.textAlign='center'; c.textBaseline='top';
-        c.fillText(s, 110, 10);
-    }
-    c.font = 'bold 52px Arial';
-    c.textAlign='center'; c.textBaseline='middle';
-    c.fillText(String(number), 110, 70);
-    const texture = new THREE.CanvasTexture(canvas);
-    plaqueTextureCache.set(key, texture);
+    const canvas=document.createElement('canvas'), c=canvas.getContext('2d');
+    const font='bold 160px Arial', text=String(number);
+    c.font=font;
+    const g=c.measureText(text);
+    const inkW=Math.max(1,g.actualBoundingBoxLeft+g.actualBoundingBoxRight);
+    const inkH=Math.max(1,g.actualBoundingBoxAscent+g.actualBoundingBoxDescent);
+    canvas.width=Math.ceil(inkW/0.84);  // about 8% of width on either side
+    canvas.height=Math.ceil(inkH/0.78); // number occupies 78% of panel height
+    const w=canvas.width,h=canvas.height;
+    c.fillStyle='#1c3f6e'; c.fillRect(0,0,w,h);
+    c.strokeStyle='#f4f4f4'; c.lineWidth=2; c.strokeRect(2,2,w-4,h-4);
+    c.fillStyle='#ffffff'; c.font=font;
+    c.fillText(text,(w-inkW)/2+g.actualBoundingBoxLeft,(h-inkH)/2+g.actualBoundingBoxAscent);
+    const texture=new THREE.CanvasTexture(canvas);
+    texture.plaqueWidthQA=addressPlaqueHQA*w/h;
+    plaqueTextureCache.set(key,texture);
     return texture;
 }
 
@@ -9441,17 +9441,22 @@ function plaqueMatCached(street,addr){
     return m;
 }
 let plaqueGeoShared=null;
-function createAddressPlaque(bData, baseY, pts, arch){
+const addressPlaqueGlyphHQA=0.48, addressPlaqueHQA=addressPlaqueGlyphHQA/0.78, addressPlaqueYQA=1.55;
+function createAddressPlaque(bData, baseY, pts, arch, plaqueEdges){
     const perEdge=assignGapsToEdges(pts,facadeOpeningGapsQA(arch));
-    const centers=new Map(), clear=1.20+0.10;
+    const plaqueMat=plaqueMatCached(bData.street,bData.addr);
+    const plaqueWidth=plaqueMat.map.plaqueWidthQA;
+    const centers=new Map(), clear=plaqueWidth/2+0.08;
     function fits(i){
+        if(!plaqueEdges[i].street) return false;
         const [x,z]=pts[i],[X,Z]=pts[(i+1)%pts.length];
         const L=Math.hypot(X-x,Z-z);
         if(L<2*clear) return false;
         const ideal=Math.max(1.2,Math.min(3.0,L*0.08));
         const cuts=perEdge[i].map(g=>({d:((g.x-x)*(X-x)+(g.z-z)*(Z-z))/L,hw:g.w/2}));
+        cuts.push(...plaqueEdges[i].cuts);
         let best=null;
-        for(const [lo,hi] of facadeGapSpansQA(0,L,cuts,0.10)){
+        for(const [lo,hi] of facadeGapSpansQA(0,L,cuts,0.08)){
             if(hi-lo<2*clear) continue;
             const d=Math.max(lo+clear,Math.min(hi-clear,ideal));
             if(best===null||Math.abs(d-ideal)<Math.abs(best-ideal)) best=d;
@@ -9471,20 +9476,19 @@ function createAddressPlaque(bData, baseY, pts, arch){
     const outSign = (nx*toEdgeX+nz*toEdgeZ) >= 0 ? 1 : -1;
     const onx = nx*outSign, onz = nz*outSign;
 
-    // Табличка — у угла здания (не по центру), чтобы не спорить с окнами:
-    // центр на 1.2–3м от угла, высота 3.1 — между цокольным рядом окон
-    // (верх ~2.4) и окнами второго этажа, т.е. мимо всех стёкол.
+    // Положение проверено по реальным осям фасада и проёмам.
     const exd = edge.x2-edge.x1, ezd = edge.z2-edge.z1;
     const eL = Math.hypot(exd,ezd)||1;
     const dd = centers.get(edge.i);
     const px = edge.x1+exd/eL*dd + onx*0.06, pz = edge.z1+ezd/eL*dd + onz*0.06;/*v333: вплотную к стене, было 0.2 м*/
     // v85: общая геометрия + кэшированные текстура/материал
-    if(!plaqueGeoShared){ plaqueGeoShared=new THREE.PlaneGeometry(2.4, 1.38); plaqueGeoShared.userData.shared=true; }
+    if(!plaqueGeoShared){ plaqueGeoShared=new THREE.PlaneGeometry(1, addressPlaqueHQA); plaqueGeoShared.userData.shared=true; }
     const mesh = new THREE.Mesh(
         plaqueGeoShared,
-        plaqueMatCached(bData.street, bData.addr)
+        plaqueMat
     );
-    mesh.position.set(px, baseY+1.55, pz);/*v333: 3.0 м над мостовой вместо 4.5 — не поверх окна 2-го этажа*/
+    mesh.scale.x=plaqueWidth;
+    mesh.position.set(px, baseY+addressPlaqueYQA, pz);
     mesh.rotation.y = Math.atan2(onx, onz);
     return mesh;
 }
@@ -9924,6 +9928,7 @@ const _od591=(typeof FAC_DOOR591!=="undefined")&&FAC_DOOR591[String(bData.id)]; 
                 var _vw=Math.min(pitch591*0.82, 2.6), _vy0=baseY+fh*0.16, _vy1=baseY+fh*0.78;
                 var _a1=wx-dx*_vw/2+nx*0.02, _a2=wz-dz*_vw/2+nz*0.02, _b1=wx+dx*_vw/2+nx*0.02, _b2=wz+dz*_vw/2+nz*0.02;
                 merger.add([_a1,_vy0,_a2, _b1,_vy0,_b2, _a1,_vy1,_a2, _b1,_vy1,_b2],[0,1,2,1,3,2],[0.10,0.13,0.13]);
+                if(state.plaqueCuts) state.plaqueCuts.push({d,hw:_vw/2});
                 _f591('vitrine');
               }
               if(f===0&&stEdge!==false&&window.__arc591&&window.__arc591(String(bData.id),L)){
@@ -9937,6 +9942,7 @@ const _od591=(typeof FAC_DOOR591!=="undefined")&&FAC_DOOR591[String(bData.id)]; 
                   var _p1x=wx+dx*Math.cos(_t1)*_ar+nx*0.02, _p1z=wz+dz*Math.cos(_t1)*_ar+nz*0.02, _p1y=_ay1+Math.sin(_t1)*_ar;
                   merger.add([wx+nx*0.02,_ay1,wz+nz*0.02, _p0x,_p0y,_p0z, _p1x,_p1y,_p1z],[0,1,2],[0.10,0.13,0.13]);
                 }
+                if(state.plaqueCuts) state.plaqueCuts.push({d,hw:_ar});
                 _f591('arcade');
               }
             }catch(e){}
@@ -9990,6 +9996,7 @@ const _od591=(typeof FAC_DOOR591!=="undefined")&&FAC_DOOR591[String(bData.id)]; 
 const _pl591=((globalThis.__pd591=globalThis.__pd591||{})[bData.id]=globalThis.__pd591[bData.id]||[]); let _nr591=false;
 for(const _q591 of _pl591){ if(Math.hypot(wx-_q591[0],wz-_q591[1])<6){ _nr591=true; break; } }
 if(_nr591) continue; _pl591.push([wx,wz]); 
+if(state.plaqueCuts) state.plaqueCuts.push({d,hw:_ax591&&_ax591.t==='gate'?Math.min(3.2,pitch591*0.85)/2:Math.min(2.4,pitch591*0.86)/2+0.09});
 (globalThis.__doors591=globalThis.__doors591||{})[bData.id]=((globalThis.__doors591[bData.id])||0)+1; (globalThis.__doorAddr591=globalThis.__doorAddr591||{})[bData.id]=((globalThis.__doorAddr591[bData.id])||0)+1; if(_probe591||globalThis.__recPos591){ try{ (globalThis.__doorPos591=globalThis.__doorPos591||{})[bData.id]=((globalThis.__doorPos591[bData.id])||[]).concat([[wx,wz,_eid591,String(bData.id)]]); }catch(e){} } if(_ax591&&_ax591.t==='gate'){ const Hg=Math.min(fh*0.92,4.0), Wg=Math.min(3.2,pitch591*0.85), ghx=dx*Wg/2, ghz=dz*Wg/2, gox=nx*0.05, goz=nz*0.05; let gy=baseY; try{ if(typeof getTerrainY==='function'){ const _g2=getTerrainY(wx,wz); if(isFinite(_g2)&&_g2<baseY&&baseY-_g2<6) gy=_g2; } }catch(e){} const gy0=gy+0.03; merger.add([wx-ghx+gox,gy0,wz-ghz+goz, wx+ghx+gox,gy0,wz+ghz+goz, wx-ghx+gox,gy0+Hg,wz-ghz+goz, wx+ghx+gox,gy0+Hg,wz+ghz+goz],[0,1,2,1,3,2],[0.055,0.055,0.06]); state.n++; continue; } /*v327: дверь рисуется без атласа фасада — плоским слоем, как окна (родитель 21:37).
               Полотно 2.4 x 2.7, тёмный откос, белый наличник 9 см, порог по основанию дома,
               ступени от тротуара до порога. Раньше ветка требовала FAC_D0386 и молча не выполнялась вовсе.*/
@@ -10060,6 +10067,9 @@ if(_nr591) continue; _pl591.push([wx,wz]);
 } fac386=true; _f591('windows'); }catch(e){ fac386=false; try{(globalThis.__errs591=globalThis.__errs591||[]).push({at:'windows',id:String(bData.id),L:Math.round(L*100)/100,msg:String(e&&e.message||e)});}catch(_){} } }
             
             if((BALC_SEG591[String(bData.id)]?balcSeg591(String(bData.id),f+1,ci):_balcSrc328(bData.id,f))&&stEdge!==false&&((globalThis.__balc591||{})[bData.id]||0)<99&&!rel.some(g=>Math.abs(d-g.d)<g.hw+2.0&&baseY+f*fh-.35<yArchTop)){ try{ addBalcony392(merger,wx-nx*0.1,wz-nz*0.1,dx,dz,nx,nz,baseY+f*fh); (globalThis.__balc591=globalThis.__balc591||{})[bData.id]=((globalThis.__balc591[bData.id])||0)+1;  }catch(e){} }
+            if(state.plaqueCuts&&Math.abs(yc-(baseY+addressPlaqueYQA))<winH/2+0.20+addressPlaqueHQA/2){
+                state.plaqueCuts.push({d,hw:fac386?Wq591/2+0.14:_wW591/2+0.22});
+            }
             if(fac386){ state.n++; continue; }
             if(!lit||true){ const fw=0.22, fx=dx*fw, fz=dz*fw, ox=nx*0.03, oz=nz*0.03, fc=[0.90-rng()*0.06,0.86-rng()*0.06,0.76-rng()*0.08];
                 merger.add([ax-fx-ox,yc-winH/2-0.12,az-fz-oz, bx+fx-ox,yc-winH/2-0.12,bz+fz-oz, ax-fx-ox,yc+winH/2+0.2,az-fz-oz, bx+fx-ox,yc+winH/2+0.2,bz+fz-oz],[0,1,2,1,3,2],fc);
@@ -10208,7 +10218,7 @@ function addrAllow591(key){
   }
   return allow;
 }
-function addBuildingWindows(merger, bi, bData, pts, baseY){
+function addBuildingWindows(merger, bi, bData, pts, baseY, plaqueEdges){
     try{ globalThis.__abwCalls591=(globalThis.__abwCalls591||0)+1; }catch(e){}
     const rng=seededRandom(hashSeed((bData.id||'B')+'w'));
     const state={n:0,max:winBudget()};
@@ -10270,9 +10280,15 @@ function addBuildingWindows(merger, bi, bData, pts, baseY){
         const mx=(p1[0]+p2[0])/2, mz=(p1[1]+p2[1])/2;
         if(nx*(mx-cx)+nz*(mz-cz)<0){ nx=-nx; nz=-nz; }
         let _stE302=false; try{ _stE302=_isSt308(i); }catch(e){}
+        state.plaqueCuts=null;
+        if(plaqueEdges&&_stE302){
+            plaqueEdges[i].street=true;
+            state.plaqueCuts=plaqueEdges[i].cuts;
+        }
         if(_stE302&&((_fb305&&i===_minI305)||(_noRoad305&&i===_maxI305))){ try{ (window.__fbDoor305=window.__fbDoor305||[]).push(bData.id); }catch(e){} }
         try{ addWindowsStrip(merger,bData,rng,state,p1[0],p1[1],p2[0],p2[1],nx,nz,baseY,eGaps[i],_stE302,(_gid[i]>=0?_goff[i]:0),(_gid[i]>=0?_glen[_gid[i]]:0)); }catch(e){ try{(globalThis.__errs591=globalThis.__errs591||[]).push({at:'edge',id:String(bData.id),L:Math.round(L*100)/100,msg:String(e&&e.message||e)});}catch(_){} }
     }
+    state.plaqueCuts=null;
     if(a&&a.inner){
         let ccx=0,ccz=0;
         for(const p of a.inner){ ccx+=p[0]; ccz+=p[1]; }
@@ -11565,10 +11581,11 @@ function buildOneBuilding(merger, plaques, bi){ try{ globalThis.__bob591=(global
 
         // Тяги/карниз — только обычным домам; окна — всем (с обходом арок).
         if(!_ad2) addFacadeDetails(merger, bData, pts, baseY);
-        addBuildingWindows(merger, bi, (topY<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,topY-baseY)}):bData), pts, baseY);
+        const plaqueEdges=bData.addr?pts.map(()=>({street:false,cuts:[]})):null;
+        addBuildingWindows(merger, bi, (topY<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,topY-baseY)}):bData), pts, baseY, plaqueEdges);
 
         if(bData.addr){
-            const plaque = createAddressPlaque(bData, baseY, pts, _ad2);
+            const plaque = createAddressPlaque(bData, baseY, pts, _ad2, plaqueEdges);
             if(plaque) plaques.push(plaque);
         }
 }
