@@ -91,6 +91,8 @@ is not released under an open licence. See `LICENSE`.
 down to the city centre, so it loads fast and runs on a phone. Open it in a browser, no
 server needed.
 
+The current demo is built from build c999 (v591) on the approved map zone, whose southern edge runs along Pirohovska Street; the source tree in this repository is still the v323 tree and will be replaced with Marina's tree.
+
 The hackathon entry text lives in `docs/hackathon-entry.md`.
 
 Questions and bug reports: open an issue in this repository.
