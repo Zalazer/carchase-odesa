@@ -6809,7 +6809,7 @@ function buildSlotBuilding(merger, plaques, bi){
     }
     addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY);
     if(bData.addr){
-        const plaque=createAddressPlaque(bData,baseY,outer);
+        const plaque=createAddressPlaque(bData,baseY,outer,a);
         if(plaque) plaques.push(plaque);
     }
     return true;
@@ -6921,7 +6921,7 @@ function buildArchBuilding(merger,plaques,bi){ _f591('arch');
     addRoofCapHole(merger, outer, _inners, yTop, col);
     addBuildingWindows(merger, bi, (yTop<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,yTop-baseY)}):bData), outer, baseY);
     if(bData.addr){
-        const plaque=createAddressPlaque(bData,baseY,outer);
+        const plaque=createAddressPlaque(bData,baseY,outer,a);
         if(plaque) plaques.push(plaque);
     }
     return true;
@@ -9382,7 +9382,7 @@ function onBoulevard592(pts){
     for(const p of pts){ const d=Math.abs(blvdSideDist592(p[0],p[1])); if(d<dmin) dmin=d; }
     return dmin<=BLVD_AXIS592.reach;
 }
-function pickPlaqueEdge(pts){
+function pickPlaqueEdge(pts, accepts){
     let best=null, bestD=Infinity;
     const n = pts.length;
     // v592: дом стоит на бульваре — фасад это ребро, ближайшее к его оси, а не к ближайшей проезжей улице
@@ -9393,7 +9393,7 @@ function pickPlaqueEdge(pts){
             if(Math.hypot(x2-x1,z2-z1) < 6) continue;
             const mx=(x1+x2)/2, mz=(z1+z2)/2;
             const d=Math.abs(blvdSideDist592(mx,mz));
-            if(d<bbD){ bbD=d; bb={x1,z1,x2,z2,mx,mz}; }
+            if(d<bbD&&(!accepts||accepts(i))){ bbD=d; bb={x1,z1,x2,z2,mx,mz,i}; }
         }
         if(bb) return bb;
     }
@@ -9411,7 +9411,7 @@ function pickPlaqueEdge(pts){
         }
         const elen = Math.hypot(x2-x1,z2-z1);
         if(elen < 1.5) continue; // слишком короткое ребро (например, край выемки арки)
-        if(d<bestD){ bestD=d; best={x1,z1,x2,z2,mx,mz}; }
+        if(d<bestD&&(!accepts||accepts(i))){ bestD=d; best={x1,z1,x2,z2,mx,mz,i}; }
     }
     return best;
 }
@@ -9441,8 +9441,26 @@ function plaqueMatCached(street,addr){
     return m;
 }
 let plaqueGeoShared=null;
-function createAddressPlaque(bData, baseY, pts){
-    const edge = pickPlaqueEdge(pts);
+function createAddressPlaque(bData, baseY, pts, arch){
+    const perEdge=assignGapsToEdges(pts,facadeOpeningGapsQA(arch));
+    const centers=new Map(), clear=1.20+0.10;
+    function fits(i){
+        const [x,z]=pts[i],[X,Z]=pts[(i+1)%pts.length];
+        const L=Math.hypot(X-x,Z-z);
+        if(L<2*clear) return false;
+        const ideal=Math.max(1.2,Math.min(3.0,L*0.08));
+        const cuts=perEdge[i].map(g=>({d:((g.x-x)*(X-x)+(g.z-z)*(Z-z))/L,hw:g.w/2}));
+        let best=null;
+        for(const [lo,hi] of facadeGapSpansQA(0,L,cuts,0.10)){
+            if(hi-lo<2*clear) continue;
+            const d=Math.max(lo+clear,Math.min(hi-clear,ideal));
+            if(best===null||Math.abs(d-ideal)<Math.abs(best-ideal)) best=d;
+        }
+        if(best===null) return false;
+        centers.set(i,best);
+        return true;
+    }
+    const edge = pickPlaqueEdge(pts,fits);
     if(!edge) return null;
     const ex = edge.x2-edge.x1, ez = edge.z2-edge.z1;
     const el = Math.hypot(ex,ez)||1;
@@ -9458,7 +9476,7 @@ function createAddressPlaque(bData, baseY, pts){
     // (верх ~2.4) и окнами второго этажа, т.е. мимо всех стёкол.
     const exd = edge.x2-edge.x1, ezd = edge.z2-edge.z1;
     const eL = Math.hypot(exd,ezd)||1;
-    const dd = Math.max(1.2, Math.min(3.0, eL*0.08));
+    const dd = centers.get(edge.i);
     const px = edge.x1+exd/eL*dd + onx*0.06, pz = edge.z1+ezd/eL*dd + onz*0.06;/*v333: вплотную к стене, было 0.2 м*/
     // v85: общая геометрия + кэшированные текстура/материал
     if(!plaqueGeoShared){ plaqueGeoShared=new THREE.PlaneGeometry(2.4, 1.38); plaqueGeoShared.userData.shared=true; }
@@ -9543,6 +9561,26 @@ function winBudget(){
         var q=SAVE&&SAVE.settings?SAVE.settings.quality:2;
         return (q===0||q===1)?300:650;
     }catch(e){ return 140; }
+}
+function facadeOpeningGapsQA(a){
+    if(!a) return [];
+    const gaps=[], ya=archLevel591(a)+ARCH_H;
+    for(const t of a.tunnels||[]) gaps.push({x:t.x1,z:t.z1,w:t.w,ya});
+    for(const m of a.mouths||[]) gaps.push({x:m[0],z:m[1],w:m[2],ya});
+    for(const t of a.slots||[]){
+        gaps.push({x:t.x1,z:t.z1,w:t.w,ya});
+        gaps.push({x:t.x2,z:t.z2,w:t.w,ya});
+    }
+    return gaps;
+}
+function facadeGapSpansQA(lo,hi,gaps,pad){
+    let spans=[[lo,hi]];
+    for(const g of gaps){
+        const a=g.d-g.hw-pad,b=g.d+g.hw+pad;
+        spans=spans.flatMap(([l,r])=>a>=r||b<=l?[[l,r]]:
+            [...(l<a?[[l,a]]:[]),...(b<r?[[b,r]]:[])]);
+    }
+    return spans;
 }
 function assignGapsToEdges(pts,gaps){
  const per=pts.map(()=>[]);
@@ -9769,7 +9807,7 @@ function addWindowsStrip(merger,bData,rng,state,x1,z1,x2,z2,nx,nz,baseY,gaps,stE
         const dg=(g.x-x1)*dx+(g.z-z1)*dz;
         const pgx=x1+dx*Math.max(0,Math.min(L,dg)), pgz=z1+dz*Math.max(0,Math.min(L,dg));
         if(Math.hypot(g.x-pgx,g.z-pgz)>1.4) continue;
-        rel.push({d:dg, hw:g.w/2});
+        rel.push({d:dg, hw:g.w/2, ya:g.ya});
     }
     let cols=Math.floor((L-1.4)/2.11);/*p783: отступ с двух концов ребра — окно не ставится вплотную ни к одному углу*//*v324: шаг по осям 2.11 м с фото (окно 1.19 + простенок 0.92)*/
     cols=Math.max(1,Math.min(cols,60));
@@ -9841,10 +9879,15 @@ const _od591=(typeof FAC_DOOR591!=="undefined")&&FAC_DOOR591[String(bData.id)]; 
               Ниже основания дома полосы выходят на 0.048 м, чтобы лечь поверх цоколя (цоколь на 0.04).*/
             let _gR327=baseY; try{ if(typeof getTerrainY==='function'){ const _gm327=getTerrainY((x1+x2)/2+nx*0.6,(z1+z2)/2+nz*0.6);/*v331: рельеф с отступом 0.6 м от стены — у стены он возвращает основание дома (родитель 22:56)*/ if(isFinite(_gm327)&&_gm327<baseY&&baseY-_gm327<8) _gR327=_gm327; } }catch(e){}
             for(let yy=_gR327+0.10; yy<baseY+fh-0.12; yy+=0.38){
-                const _of327=(yy<baseY+0.18)?0.048:0.035;
-                const o=nx*_of327, o2=nz*_of327;
-                merger.add([x1+o,yy,z1+o2, x2+o,yy,z2+o2, x1+o,yy+0.055,z1+o2, x2+o,yy+0.055,z2+o2],[0,1,2,1,3,2],rust);
-                _f591('rust');
+                const out=yy<baseY+0.18?0.048:0.035;
+                const cuts=rel.filter(g=>yy<(Number.isFinite(g.ya)?g.ya:baseY+ARCH_H)+0.05);
+                for(const [lo,hi] of facadeGapSpansQA(0,L,cuts,0.10)){
+                    if(hi-lo<0.01) continue;
+                    const ax=x1+dx*lo+nx*out, az=z1+dz*lo+nz*out;
+                    const bx=x1+dx*hi+nx*out, bz=z1+dz*hi+nz*out;
+                    merger.add([ax,yy,az,bx,yy,bz,ax,yy+0.055,az,bx,yy+0.055,bz],[0,1,2,1,3,2],rust);
+                    _f591('rust');
+                }
             }
         }catch(e){ console.error('[RUST-ERR]',e); }
     }
@@ -10174,13 +10217,7 @@ function addBuildingWindows(merger, bi, bData, pts, baseY){
     for(const p of pts){ cx+=p[0]; cz+=p[1]; }
     cx/=pts.length; cz/=pts.length;
     const a=archData.get(bi);
-    const gaps=[];
-    if(a){
-        if(a.tunnels) for(const tt of a.tunnels) gaps.push({x:tt.x1,z:tt.z1,w:tt.w});
-        if(a.mouths) for(const m of a.mouths) gaps.push({x:m[0],z:m[1],w:m[2]});
-        if(a.slots) for(const ss of a.slots){ const yf=archLevel591(a); gaps.push({x:ss.x1,z:ss.z1,w:ss.w,ya:yf+ARCH_H}); gaps.push({x:ss.x2,z:ss.z2,w:ss.w,ya:yf+ARCH_H}); }
-    }
-    const eGaps=assignGapsToEdges(pts,gaps);
+    const eGaps=assignGapsToEdges(pts, facadeOpeningGapsQA(a));
     /*v325: непрерывный уличный фронт. Подряд идущие коллинеарные рёбра одного дома — один фронт;
       сетка колонок считается по всему фронту, часть рисует только свои оси. Убирает двойной простенок на шве.*/
     const _nF=pts.length, _gid=new Array(_nF).fill(-1), _goff=new Array(_nF).fill(0), _glen=new Array(_nF).fill(0), _conn=new Array(_nF).fill(false);/*p782: флаг короткого соединителя внутри фронта*/
@@ -11531,7 +11568,7 @@ function buildOneBuilding(merger, plaques, bi){ try{ globalThis.__bob591=(global
         addBuildingWindows(merger, bi, (topY<baseY+bData.h?Object.assign({},bData,{h:Math.max(1.5,topY-baseY)}):bData), pts, baseY);
 
         if(bData.addr){
-            const plaque = createAddressPlaque(bData, baseY, pts);
+            const plaque = createAddressPlaque(bData, baseY, pts, _ad2);
             if(plaque) plaques.push(plaque);
         }
 }
@@ -11998,8 +12035,8 @@ function addSidewalkRibbonsClipped(merger, street, elevate, x0,x1,z0,z1, forceW)
                                 const _pt=function(k,w,h){ const e=_E[k], u=_U[k]; return [e[0]+u[0]*w,e[1]+h,e[2]+u[1]*w]; };
                                 const _q=function(a0,a1,b0,b1,c){ if(academyCurb591(merger,a0,a1,b0,b1,c))return;const v=[a0[0],a0[1],a0[2],a1[0],a1[1],a1[2],b0[0],b0[1],b0[2],b1[0],b1[1],b1[2]]; merger.add(v,[0,1,2,1,3,2],c); merger.add(v,[0,2,1,1,2,3],c); };
                                 _q(_pt(0,0,0),_pt(0,0,_ch),_pt(1,0,0),_pt(1,0,_ch),_rc);
-                                _q(_pt(0,0,_ch),_pt(0,_cw,_ch+_cw*_sl),_pt(1,0,_ch),_pt(1,_cw,_ch+_cw*_sl),_cc);
-                                for(let _k=0;_k<2;_k++){ const q=_pt(_k,_cw,_ch+_cw*_sl); verts[_k*6]=q[0]; verts[_k*6+1]=q[1]; verts[_k*6+2]=q[2]; }
+                                _q(_pt(0,0,_ch),_pt(0,_cw,_ch+_cw*_curbSl),_pt(1,0,_ch),_pt(1,_cw,_ch+_cw*_curbSl),_cc);
+                                for(let _k=0;_k<2;_k++){ const q=_pt(_k,_cw,_ch+_cw*_curbSl); verts[_k*6]=q[0]; verts[_k*6+1]=q[1]; verts[_k*6+2]=q[2]; }
                             }
                         }
                         if(!street.bridge&&deckApproachY(midX,midZ,p.tx,p.tz)===null&&deckSnapY(midX,midZ,p.tx,p.tz)===null)terrainSurface508(merger,verts,side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],[1,1,1],ROAD_HEIGHT_OFFSET+_curbH+_curbW*_curbSl);else merger.add(verts,side<0?[0,2,1,1,2,3]:[0,1,2,1,3,2],[1,1,1]);
