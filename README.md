@@ -112,11 +112,10 @@ libraries and map pipeline are reused, and they are described here so nothing is
   closed at the edges, decorative strips off the roadway, the coastline and water edge
   rebuilt, elevation and trees along the boulevard matched to the real street.
 - **Version history brought into the repository.** The development that led to the game is
-  committed step by step — 20 commits of city work out of 22 in the 11 September – 20
-  October window, then the December work — and `history/` adds the seventeen verified
-  transitions from v323 to c931: 1,020 localized code changes and 13,591 data operations,
-  each step generated as a patch, applied to the previous build and checked against the
-  recorded SHA-256.
+  committed step by step, from the first city work in September through the December
+  work — and `history/` adds the seventeen verified transitions from v323 to c931: 1,020
+  localized code changes and 13,591 data operations, each step generated as a patch,
+  applied to the previous build and checked against the recorded SHA-256.
 - **Packaging.** The game is packaged for Android (APK), Windows and Linux (Electron), so
   it can be played without a browser tab.
 
@@ -150,8 +149,8 @@ rewrote `project.json` without recalculating it. It was corrected in commit `d41
 Audio (music tracks and effects) is not part of this repository; the demo runs without
 sound and skips tracks that are not present.
 
-The world data is large (tens of megabytes of geometry) and lives in `data/`; it changed in
-23 of the 45 commits in this repository.
+The world data is large (tens of megabytes of geometry) and lives in `data/`; it changed
+in roughly half of the repository's commits.
 
 ## Repository layout
 
@@ -169,9 +168,9 @@ index.html      the demo build that the demo link serves
 
 ## Version history
 
-This repository has 45 commits, from 11 September to 18 December 2026.
+The repository history runs from 11 September to 18 December 2026.
 
-- **11 September – 20 October (22 commits, 20 of them city work): the full city.** First
+- **11 September – 20 October: the full city.** First
   Odesa block; buildings, sidewalks and street names; real elevation, bridges and slopes;
   arches and courtyards you can drive into; the whole district and then the whole city —
   66,000 road segments and 176,000 buildings by 19 September; traffic, parking, a helicopter
@@ -179,7 +178,7 @@ This repository has 45 commits, from 11 September to 18 December 2026.
   settings, three languages, achievements and a garage; the vehicle pack; camera orbit and
   driveways; pedestrian paths and zebra crossings; and finally the split of the single file
   into `template.html`, `head/`, `src/`, `data/` with the build script.
-- **15–18 December (23 commits): the hackathon work.** The playable demo of the city centre
+- **15–18 December: the hackathon work.** The playable demo of the city centre
   with the full game loop (15 December); the verified patch chain from v323 to c931 added to
   the repository (16 December); the demo re-cut to the approved map zone (17 December,
   build c999); twelve fixes on the demo build the same day (build 1002) — arch of house 5 on
