@@ -77,7 +77,7 @@ repository.
 ## Authors
 
 - **Zalazer** — project owner; the game, its design and its world.
-- **Marina** — developer, working on the game from version 323 onward.
+- **Codesa** — developer, working on the game from version 323 onward.
 - The version history in this repository, from v2 to v323, was reconstructed from the project's own archives.
 
 ## Rights
@@ -91,7 +91,7 @@ is not released under an open licence. See `LICENSE`.
 down to the city centre, so it loads fast and runs on a phone. Open it in a browser, no
 server needed.
 
-The current demo is built from build c999 (v591) on the approved map zone, whose southern edge runs along Pirohovska Street; the source tree in this repository is still the v323 tree and will be replaced with Marina's tree.
+The current demo is built from build c999 (v591) on the approved map zone, whose southern edge runs along Pirohovska Street; the source tree in this repository is still the v323 tree and will be replaced with Codesa's tree.
 
 The hackathon entry text lives in `docs/hackathon-entry.md`.
 

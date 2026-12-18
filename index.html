@@ -3260,11 +3260,11 @@ function pier590Mesh(x0,x1,z0,z1){
 /*v592: мост 39 (Коцебу): рельеф на подходах поднимался на 1.7-1.9 м над настилом и закрывал настил/ронял машину ниже дороги. Улица вне моста лежит на отметке настила (27.5), поэтому горб срезается по коридору моста до отметки настила, с откосом 5 м по бокам.*/
 const BR39CARVE592={ax:-51.6,az:-295.7,bx:23.9,bz:-287.0,hw:6.7,slope:5,lv:[[0,27.49],[3,27.47],[6,27.46],[10,27.44],[16,27.42],[24,27.40],[60,27.40],[66,27.41],[70,27.42],[73,27.43],[76,27.43]]};
 function bridgeCarve592(x,z,y){const c=BR39CARVE592;if(x<-72||x>45||z<-318||z>-265)return y;const dx=c.bx-c.ax,dz=c.bz-c.az,L=Math.hypot(dx,dz),ux=dx/L,uz=dz/L,u=(x-c.ax)*ux+(z-c.az)*uz,v=Math.abs(-(x-c.ax)*uz+(z-c.az)*ux);if(u<-4||u>L+4||v>c.hw+c.slope)return y;const lv=c.lv,uu=Math.max(0,Math.min(76,u));let dk=lv[lv.length-1][1];for(let i=1;i<lv.length;i++)if(uu<=lv[i][0]){const a=lv[i-1],b=lv[i];dk=a[1]+(b[1]-a[1])*(uu-a[0])/(b[0]-a[0]);break;}const t=Math.max(0,Math.min(1,(v-c.hw)/c.slope)),k=t*t*(3-2*t),tgt=dk-.03;return y>tgt?tgt+(y-tgt)*k:y;}
-/*Devolan descent corridor (Marina 3 Dec): the road under the Kotsebu bridge is flat from edge to edge including its walkways - no lateral tilt, only the longitudinal slope toward the sea. Profile measured from the candidate terrain section 3 Dec.*/
+/*Devolan descent corridor (Codesa 3 Dec): the road under the Kotsebu bridge is flat from edge to edge including its walkways - no lateral tilt, only the longitudinal slope toward the sea. Profile measured from the candidate terrain section 3 Dec.*/
 const DEVCARVE593={ax:-16.6,az:-291,ux:0.1619,uz:-0.9868,hw:13,slope:5,u0:56,u1:62,lv:[[-62,18.95],[-56,18.85],[-50,18.75],[-41,18.55],[-21,18.1],[-9,17.8],[0,17.55],[9,17.3],[19,17.0],[39,16.54],[48,16.3],[56,16.1],[62,16.0]]};
 function devolanProf593(u){const lv=DEVCARVE593.lv,uu=Math.max(lv[0][0],Math.min(lv[lv.length-1][0],u));for(let i=1;i<lv.length;i++)if(uu<=lv[i][0]){const a=lv[i-1],b=lv[i];return a[1]+(b[1]-a[1])*(uu-a[0])/(b[0]-a[0]);}return lv[lv.length-1][1];}
 function devolanCarve593(x,z,y){const c=DEVCARVE593;if(x<-46||x>14||z<-356||z>-226)return y;const dx=x-c.ax,dz=z-c.az,u=dx*c.ux+dz*c.uz,v=0.9868*dx+0.1619*dz;if(Math.abs(u)>c.u1||Math.abs(v)>c.hw+c.slope)return y;const dk=devolanProf593(u);const tv=Math.max(0,Math.min(1,(Math.abs(v)-c.hw)/c.slope));let k=1-tv*tv*(3-2*tv);const tu=Math.max(0,Math.min(1,(Math.abs(u)-c.u0)/(c.u1-c.u0)));k*=1-tu*tu*(3-2*tu);return y+(dk-y)*k;}
-/*Ground under the four Kotsebu sickle stairs graded at the stair angle (Marina 3 Dec). Flight data cached; reentrancy-guarded because foot heights come from getTerrainY.*/
+/*Ground under the four Kotsebu sickle stairs graded at the stair angle (Codesa 3 Dec). Flight data cached; reentrancy-guarded because foot heights come from getTerrainY.*/
 let __kotFl593=null,__kotBusy593=false;
 function kotStairFlights593(br){
  if(__kotFl593)return __kotFl593; if(__kotBusy593)return null; __kotBusy593=true;
@@ -3302,7 +3302,7 @@ function kotGround593(x,z,y){
   return best[0]+(y-best[0])*tv*tv*(3-2*tv);
  }catch(e){return null;}
 }
-/*Arcadia shore (Marina 3 Dec): игровая кромка воды лежала на 34-224 м в море от реальной линии песок/вода (Esri z19, считано вручную по сетке 25 м, +-10 м). Фикс = сдвиг профиля рельефа к суше: высота берётся из исходной точки на o(z) м seaward, поэтому форма пляжа, дна и набережной сохраняется, а ноль рельефа ложится на измеренную кромку ARCWL593. Полный сдвиг d в [-20,o+30], спад к исходному рельефу за 95 м в сушу и 155 м в море, по z рампа 65 м за краями замеренного диапазона.*/
+/*Arcadia shore (Codesa 3 Dec): игровая кромка воды лежала на 34-224 м в море от реальной линии песок/вода (Esri z19, считано вручную по сетке 25 м, +-10 м). Фикс = сдвиг профиля рельефа к суше: высота берётся из исходной точки на o(z) м seaward, поэтому форма пляжа, дна и набережной сохраняется, а ноль рельефа ложится на измеренную кромку ARCWL593. Полный сдвиг d в [-20,o+30], спад к исходному рельефу за 95 м в сушу и 155 м в море, по z рампа 65 м за краями замеренного диапазона.*/
 const ARCWL593=[[6900,1330],[6925,1340],[6950,1300],[6975,1295],[7000,1280],[7025,1268],[7050,1262],[7075,1258],[7100,1255],[7125,1255],[7150,1250],[7175,1250],[7200,1245],[7225,1240],[7250,1230],[7275,1230],[7300,1150],[7325,1125],[7350,1125],[7375,1120],[7400,1115],[7425,1110],[7450,1105],[7475,1110],[7500,1120],[7525,1150],[7550,1115],[7575,1120],[7600,1100],[7625,1090],[7650,1080],[7675,1050],[7700,1048],[7725,1065],[7730,1060],[7735,1080],[7740,1100],[7745,1115],[7750,1115],[7775,1090],[7800,1075],[7825,1060],[7850,1060],[7875,1035],[7900,1015],[7925,1005],[7950,995],[7975,1000],[8000,980],[8025,960],[8050,935],[8075,920],[8100,895],[8125,875],[8150,860],[8175,860],[8200,995],[8225,975],[8250,950],[8275,930],[8300,910],[8325,890],[8350,875],[8375,860],[8400,855],[8425,845],[8450,820],[8475,795],[8500,775],[8525,755],[8550,735],[8575,715],[8600,700],[8625,690],[8650,675],[8675,660],[8700,650],[8725,640],[8750,630],[8775,650],[8800,635],[8825,630],[8850,625],[8875,620]];
 function arcTab593(T,z){if(z<=T[0][0])return T[0][1];const n=T.length-1;if(z>=T[n][0])return T[n][1];let lo=0,hi=n;while(hi-lo>1){const m=(lo+hi)>>1;if(T[m][0]<=z)lo=m;else hi=m;}const a=T[lo],b=T[hi];return a[1]+(b[1]-a[1])*(z-a[0])/(b[0]-a[0]);}
 function arcShoreW593(z){return arcTab593(ARCWL593,z);}
@@ -12907,7 +12907,7 @@ function kot0512Body(br,x0,x1,z0,z1){
    if(t0[1]<d0[1]-.1||t1[1]<d1[1]-.1)quad(stone,d0,d1,[t1[0],Math.min(t1[1],d1[1])-.3,t1[2]],[t0[0],Math.min(t0[1],d0[1])-.3,t0[2]]);}
   for(const side of[-1,1])for(let k=0;k<14;k++){const s0=mid+e*(15+k),s1=mid+e*(16+k),off=side*half,a0=pos(s0,off,-.2),a1=pos(s1,off,-.2),b0=tg(s0,off),b1=tg(s1,off);
    if(b0[1]<a0[1]-.05||b1[1]<a1[1]-.05)quad(stone,a0,a1,[b1[0],Math.min(b1[1],a1[1])-.3,b1[2]],[b0[0],Math.min(b0[1],a0[1])-.3,b0[2]]);}}
- // Kotsebu 3 Dec (Marina): four figured sickle stairs to the walkways of the Devolan descent - real steps with level treads (no lateral tilt), stepped stone parapets, landings, and upright lamps of the bridge design.
+ // Kotsebu 3 Dec (Codesa): four figured sickle stairs to the walkways of the Devolan descent - real steps with level treads (no lateral tilt), stepped stone parapets, landings, and upright lamps of the bridge design.
  function blk(m,x,z,dx,dz,W,L,y0,y1){const nx=-dz*W/2,nz=dx*W/2,ex=dx*L/2,ez=dz*L/2,vs=[];for(const y of[y0,y1])for(const [i,j]of[[-1,-1],[1,-1],[1,1],[-1,1]])vs.push(x+nx*i+ex*j,y,z+nz*i+ez*j);m.add(vs,[0,1,2,0,2,3,4,6,5,4,7,6,0,4,5,0,5,1,1,5,6,1,6,2,2,6,7,2,7,3,3,7,4,3,4,0],[1,1,1]);}
  const fl593=kotStairFlights593(br);
  if(fl593)for(const F of fl593){
@@ -12932,7 +12932,7 @@ function kot0512Body(br,x0,x1,z0,z1){
    }
   }
  }
- // Upright trident lamps (Potemkin design) on the bridge parapets and along the four stairs (Marina 3 Dec: no lateral tilt).
+ // Upright trident lamps (Potemkin design) on the bridge parapets and along the four stairs (Codesa 3 Dec: no lateral tilt).
  const kotLp593=[];
  for(const side of[-1,1])for(const st of[r.b0+3,(r.b0+mid)/2,mid,(mid+r.b1)/2,r.b1-3]){
   const q=samplePath(P,st,false),x=q.x-q.tz*side*(half-.3),z=q.z+q.tx*side*(half-.3);
