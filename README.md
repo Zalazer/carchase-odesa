@@ -140,7 +140,7 @@ What the two files are:
 
 | File | What it is |
 | --- | --- |
-| `index.html` in the repository root | the full demo build — 68,942,162 bytes, sha256 `b92bf612…`. This is what the demo link serves. It was built outside this repository and cannot be produced from this source tree. |
+| `index.html` in the repository root | the demo build 1024 — 68,942,690 bytes, sha256 `b4c12771…`. This is what the demo link serves. It was built outside this repository and cannot be produced from this source tree. |
 | `dist/index.html` from `node build.js` | the v323 source tree assembled with its short `game.js` — 36,660,998 bytes, sha256 `08a3569932f670e44352a0ba675db1cf910f150efcbd8e80084977c82f5a75df`. |
 
 The expected hash in `project.json` had been out of date since 15 December: commit `34e85aa`
@@ -151,7 +151,7 @@ Audio (music tracks and effects) is not part of this repository; the demo runs w
 sound and skips tracks that are not present.
 
 The world data is large (tens of megabytes of geometry) and lives in `data/`; it changed in
-23 of the 44 commits in this repository.
+23 of the 45 commits in this repository.
 
 ## Repository layout
 
@@ -169,7 +169,7 @@ index.html      the demo build that the demo link serves
 
 ## Version history
 
-This repository has 44 commits, from 11 September to 18 December 2026.
+This repository has 45 commits, from 11 September to 18 December 2026.
 
 - **11 September – 20 October (22 commits, 20 of them city work): the full city.** First
   Odesa block; buildings, sidewalks and street names; real elevation, bridges and slopes;
@@ -179,7 +179,7 @@ This repository has 44 commits, from 11 September to 18 December 2026.
   settings, three languages, achievements and a garage; the vehicle pack; camera orbit and
   driveways; pedestrian paths and zebra crossings; and finally the split of the single file
   into `template.html`, `head/`, `src/`, `data/` with the build script.
-- **15–18 December (22 commits): the hackathon work.** The playable demo of the city centre
+- **15–18 December (23 commits): the hackathon work.** The playable demo of the city centre
   with the full game loop (15 December); the verified patch chain from v323 to c931 added to
   the repository (16 December); the demo re-cut to the approved map zone (17 December,
   build c999); twelve fixes on the demo build the same day (build 1002) — arch of house 5 on
