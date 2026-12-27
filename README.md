@@ -142,8 +142,8 @@ What the two files are:
 | `index.html` in the repository root | the demo build 1024 — 68,942,690 bytes, sha256 `b4c12771…`. This is what the demo link serves. It was built outside this repository and cannot be produced from this source tree. |
 | `dist/index.html` from `node build.js` | the v323 source tree assembled with its short `game.js` — 36,660,998 bytes, sha256 `08a3569932f670e44352a0ba675db1cf910f150efcbd8e80084977c82f5a75df`. |
 
-The expected hash in `project.json` had been out of date since 15 December: commit `34e85aa`
-rewrote `project.json` without recalculating it. It was corrected in commit `d411098`, so
+The expected hash in `project.json` had been out of date since 15 December: commit `f3b004c`
+rewrote `project.json` without recalculating it. It was corrected in commit `b5aabdc`, so
 `node build.js --verify` now passes against the current source tree.
 
 Audio (music tracks and effects) is not part of this repository; the demo runs without
