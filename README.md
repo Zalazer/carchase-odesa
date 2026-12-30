@@ -11,6 +11,7 @@ laptop or a phone.
 - **Play the demo:** https://zalazer.github.io/carchase-odesa/
 - **Video:** [link added after upload]
 - **Hackathon entry:** Starfield Labs, Ultimate AI Game Hackathon (Nov 30, 2026 – Jan 31, 2027)
+- **Development log:** [docs/devlog](docs/devlog/README.md), a dated record of what changed and why, kept as the work happens
 
 ## Play it
 
