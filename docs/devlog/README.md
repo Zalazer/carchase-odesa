@@ -10,5 +10,6 @@ repeated here with the same dates and the same build numbers.
 
 Files are named `YYYY-MM-DD.md`. Build numbers are single integers and only ever grow.
 
+- [2027-01-01](2027-01-01.md)
 - [2026-12-31](2026-12-31.md)
 - [2026-12-30](2026-12-30.md)
