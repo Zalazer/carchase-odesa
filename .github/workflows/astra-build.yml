@@ -1,0 +1,31 @@
+name: Astra build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy the Astra build into astra/
+        env:
+          TOKEN: ${{ secrets.ASTRA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p astra
+          curl -fsSL -H "Authorization: Bearer $TOKEN" -o astra/index.html "https://raw.githubusercontent.com/Zalazer/carchase-astra-demo/astra/index.html"
+          echo "419c81149b575c19966cf2c9b12517b2daeca95871d3452c38ff97535a6709d6  astra/index.html" | sha256sum -c -
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add astra/index.html
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "astra: publish the Astra build"
+            git push
+          fi
