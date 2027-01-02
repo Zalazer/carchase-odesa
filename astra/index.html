@@ -14790,14 +14790,12 @@ function heliFloorAt(x,z){/*v227*/        // высота поверхности
             if(_sh){
                 const _dx=_sh.x-x,_dz=_sh.z-z;
                 const _d2=_dx*_dx+_dz*_dz;
-                if(_d2<484){
-                    const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MAIN;
-                    if(_vy>f)f=_vy;
-                }
                 if(_d2<900){
                     const _yw0=shipYawFor(_ncx,_ncz,_sh);
-                    if(shipRectHit(_sh,_yw0,x,z,1,9.5,19.5,0,-1.8)){ const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MID; if(_vy>f)f=_vy; }
-                    if(shipRectHit(_sh,_yw0,x,z,1,9.5,12.5,0,-9.7)){ const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_TOP; if(_vy>f)f=_vy; }
+                    if(!shipRectHit(_sh,_yw0,x,z,1,DEMO_BEAM81,DEMO_LENGTH81))continue;
+                    f=Math.max(f,WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MAIN);
+                    if(shipRectHit(_sh,_yw0,x,z,1,DEMO_BEAM81,15.4,0,-5.5)){ const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MID; if(_vy>f)f=_vy; }
+                    if(shipRectHit(_sh,_yw0,x,z,1,DEMO_BEAM81,11.3,0,-9.6)){ const _vy=WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_TOP; if(_vy>f)f=_vy; }
                 }
             }
         }
@@ -14869,9 +14867,9 @@ function heliBlockedAt(x,z,yBottom,r){
             const _sh3=shipSpotFor(_cc3[0]+_ax3,_cc3[1]+_az3);
             if(_sh3){
                 const _yw=shipYawFor(_cc3[0]+_ax3,_cc3[1]+_az3,_sh3);
-                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_TOP-0.05&&shipRectHit(_sh3,_yw,x,z,r,9.5,12.5,0,-9.7)) return true;
-                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MID-0.05&&shipRectHit(_sh3,_yw,x,z,r,9.5,19.5,0,-1.8)) return true;
-                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MAIN-0.05&&shipRectHit(_sh3,_yw,x,z,r,3.4,22,0,0)) return true;
+                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_TOP-0.05&&shipRectHit(_sh3,_yw,x,z,r,DEMO_BEAM81,11.3,0,-9.6)) return true;
+                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MID-0.05&&shipRectHit(_sh3,_yw,x,z,r,DEMO_BEAM81,15.4,0,-5.5)) return true;
+                if(yBottom<WATER_LEVEL+BOAT_CFG.shipY+SHIP_DECK_MAIN-0.05&&shipRectHit(_sh3,_yw,x,z,r,DEMO_BEAM81,DEMO_LENGTH81)) return true;
             }
         }
     }catch(e){}
@@ -15122,18 +15120,18 @@ function updateBoat(dt){
         const _sh3=shipSpotFor(_cc3[0]+_ax3,_cc3[1]+_az3);
         if(_sh3){ const _yw3=_sh3.face;
           for(const _q of _allPts){
-            if(shipRectHit(_sh3,_yw3,_q[0],_q[1],1.0,3.4,22,0,0)){ _hit={ship:_sh3,yaw:_yw3}; break; }
+            if(shipRectHit(_sh3,_yw3,_q[0],_q[1],1.0,DEMO_BEAM81,DEMO_LENGTH81)){ _hit={ship:_sh3,yaw:_yw3}; break; }
           } }
       }
     }catch(e){} }
     if(_hit){
       if(_hit.ship){
         try{
-          let _rel=_yw-_hit.yaw; _rel=_rel-Math.PI*2*Math.floor((_rel+Math.PI*2/2)/Math.PI*2);if(!isFinite(_rel))_rel=0;
+          const _rel=_yw-_hit.yaw;
           const _cr=Math.abs(Math.cos(_rel)),_sr=Math.abs(Math.sin(_rel));
-          const _hx=3.4+_phx*_cr+_phz*_sr+1.0,_hz=22+_phx*_sr+_phz*_cr+1.0;
+          const _hx=DEMO_BEAM81+_phx*_cr+_phz*_sr+1.0,_hz=DEMO_LENGTH81+_phx*_sr+_phz*_cr+1.0;
           const _dx=_bx-_hit.ship.x,_dz=_bz-_hit.ship.z;
-          const _c=Math.cos(-_hit.yaw),_s=Math.sin(-_hit.yaw);
+          const _c=Math.cos(_hit.yaw),_s=Math.sin(_hit.yaw);
           const _lx=_dx*_c-_dz*_s,_lz=_dx*_s+_dz*_c;
           const _pxn=_hx-Math.abs(_lx),_pzn=_hz-Math.abs(_lz);
           let _nx,_nz;
@@ -15146,7 +15144,7 @@ function updateBoat(dt){
         try{
           const _dx=_bx-_hit.x,_dz=_bz-_hit.z,_dl=Math.hypot(_dx,_dz)||1;
           const _nx=_dx/_dl,_nz=_dz/_dl;
-          const _cy=Math.cos(-_yw),_sy=Math.sin(-_yw);
+          const _cy=Math.cos(_yw),_sy=Math.sin(_yw);
           const _ex=_phx*Math.abs(_nx*_cy-_nz*_sy)+_phz*Math.abs(_nx*_sy+_nz*_cy)+1.0;
           playerCar.position.x=_hit.x+_nx*(_hit.r+_ex); playerCar.position.z=_hit.z+_nz*(_hit.r+_ex);
           if(_hit.tb){ _hit.tb.x-=_nx*1.0; _hit.tb.z-=_nz*1.0; }
@@ -15235,7 +15233,10 @@ function updatePatrolBoats(dt){
 const SHIP_DECK_MAIN=1.5;/*v157*/
 const SHIP_DECK_TOP=8.2;/*v157*/
 const SHIP_DECK_MID=6.6;/*v158*/
+// Half extents of the scaled web ship. Use the loaded mesh's bearing.
+const DEMO_BEAM81=3.42,DEMO_LENGTH81=21.1;
 function shipYawFor(cx,cz,sh){
+    if(Number.isFinite(sh.face))return sh.face;
     try{
         const h=Math.abs((cx*31+cz*17)|0);
         return waterShoreFace(sh.x,sh.z,((h>>9)%628)/100);
@@ -15244,7 +15245,7 @@ function shipYawFor(cx,cz,sh){
 function shipRectHit(sh,yaw,x,z,r,hx,hz,ox,oz){
     try{
         const dx=x-sh.x,dz=z-sh.z;
-        const c=Math.cos(-yaw),s=Math.sin(-yaw);
+        const c=Math.cos(yaw),s=Math.sin(yaw);
         const lx=dx*c-dz*s,lz=dx*s+dz*c;
         const ox2=ox||0,oz2=oz||0;
         return Math.abs(lx-ox2)<hx+r&&Math.abs(lz-oz2)<hz+r;
@@ -22943,7 +22944,7 @@ function boatBlocksAt(x,z){ try{
 if(typeof __boatTraffic!=='undefined'){ for(var i=0;i<__boatTraffic.length;i++){ var b=__boatTraffic[i]; if(!b) continue; var dx=x-b.x,dz=z-b.z; if(dx*dx+dz*dz<9) return true; } }
 if(typeof __patrolState!=='undefined'){ for(var j=0;j<__patrolState.length;j++){ var p=__patrolState[j]; if(!p||!isFinite(p.x)||Math.abs(p.x)>1e17) continue; var ex=x-p.x,ez=z-p.z; if(ex*ex+ez*ez<9) return true; } }
 if(typeof boatSpotsFor==='function'&&typeof chunkOf==='function'){ var cc=chunkOf(x,z); for(var ax=-1;ax<=1;ax++) for(var az=-1;az<=1;az++){ var arr=boatSpotsFor(cc[0]+ax,cc[1]+az); if(!arr) continue; for(var k=0;k<arr.length;k++){ var s=arr[k]; var fx=x-s.x,fz=z-s.z; if(fx*fx+fz*fz<9) return true; } } }
-if(typeof shipSpotFor==='function'){ var c2=chunkOf(x,z); for(var bx=-1;bx<=1;bx++) for(var bz=-1;bz<=1;bz++){ var sh=shipSpotFor(c2[0]+bx,c2[1]+bz); if(!sh) continue; var yw=0; try{ yw=shipYawFor(c2[0]+bx,c2[1]+bz,sh); }catch(e){} try{ if(shipRectHit(sh,yw,x,z,1.0,3.4,22,0,0)) return true; }catch(e){} } }
+if(typeof shipSpotFor==='function'){ var c2=chunkOf(x,z); for(var bx=-1;bx<=1;bx++) for(var bz=-1;bz<=1;bz++){ var sh=shipSpotFor(c2[0]+bx,c2[1]+bz); if(!sh) continue; var yw=0; try{ yw=shipYawFor(c2[0]+bx,c2[1]+bz,sh); }catch(e){} try{ if(shipRectHit(sh,yw,x,z,1.0,DEMO_BEAM81,DEMO_LENGTH81)) return true; }catch(e){} } }
 }catch(e){} return false; }
 function progFixEnvVehicle(){ try{ var x=playerCar.position.x,z=playerCar.position.z; var wet=false; try{ wet=getTerrainY(x,z)<WATER_LEVEL+0.2; }catch(e){} var cur=(SAVE&&SAVE.inv&&SAVE.inv.curCar)||'run'; var ck=(cur==='boat'||cur==='ship'||cur==='boatLow'||cur==='shipLow')?'water':((cur==='heli'||cur==='heliLow')?'air':'road'); var want=wet?'water':'road'; if(ck===want) return; var rs=null; try{ rs=VEH_ROSTER(); }catch(e){ return; } var _ds241b=progDistStage(); var g=(_ds241b===null)?((SAVE&&SAVE.prog&&typeof SAVE.prog.g==='number')?SAVE.prog.g:0):_ds241b;/*v241*/ var best=-1,bestSp=-1; for(var si=0;si<PROG_ORDER.length&&si<=g;si++){ var ri=PROG_ORDER[si]; var it=rs[ri]; if(it&&it.kind===want&&it.m&&it.speed>bestSp){ best=si; bestSp=it.speed; } } if(best>=0){ SAVE.inv.curCar=rs[PROG_ORDER[best]].m; try{ playerSpeed=0; }catch(e){} writeSave(); rebuildPlayerMesh(); if(typeof renderGarage==='function') renderGarage(); } }catch(e){} }
 function modelIcon(m){ try{ var rs=VEH_ROSTER(); for(var i=0;i<rs.length;i++){ if(rs[i].m===m) return rs[i].icon||'box'; } }catch(e){} return 'box'; }
